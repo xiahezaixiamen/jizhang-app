@@ -2478,6 +2478,9 @@ return c.size;
 CHANGELOG 第一条的 v 必须等于当前版本（release.py 会校验），
 所以「版本号」和「这次改了什么」永远不会对不上；只写用户看得懂的改动。 */
 var CHANGELOG = [
+{v:'107', date:'2026-11-30', items:[
+'流体动效与性能优化：新增切页卡片交错浮现、弹窗景深退让、弹簧物理按压回弹、记账数字平滑滚动，以及局部渲染隔离与防重复重绘'
+]},
 {v:'106', date:'2026-11-30', items:[
 '全站视觉质感升级：新增浅色柔光背景氛围、精细卡片投影与微描边、旗舰级总览主卡片、立体渐变主按钮与悬浮「＋」按钮，以及移动端毛玻璃吸顶顶栏与胶囊高亮底栏'
 ]},
@@ -3126,6 +3129,7 @@ payload.category = document.getElementById('tx-cat').value;
 }
 var btn = document.getElementById('tx-submit');
 btn.disabled = true;
+var oldV = typeof heroDaily === 'function' ? heroDaily() : null;
 try {
 await api('/api/transactions', {method:'POST', body: payload});
 lastAccountId = accId;
@@ -3135,6 +3139,7 @@ document.getElementById('led-month').value = keepMonth;
 document.getElementById('tx-amount').value = '';
 document.getElementById('tx-note').value = '';
 await reload();
+if (oldV !== null && typeof animateHero === 'function') animateHero(oldV);
 var amEl = document.getElementById('tx-amount');
 if (amEl && amEl.focus){ try { amEl.focus({preventScroll:true}); } catch(e){ amEl.focus(); } }
 } catch(e){
@@ -4170,7 +4175,7 @@ runAction(el);
 });
 document.getElementById('nav').addEventListener('click', function(e){
 var btn = e.target.closest('button[data-tab]');
-if (!btn) return;
+if (!btn || btn.dataset.tab === activeTab) return;
 activeTab = btn.dataset.tab;
 Array.prototype.forEach.call(this.querySelectorAll('button'), function(b){
 b.classList.toggle('active', b === btn);
