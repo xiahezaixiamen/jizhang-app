@@ -2424,6 +2424,9 @@ return c.size;
 CHANGELOG 第一条的 v 必须等于当前版本（release.py 会校验），
 所以「版本号」和「这次改了什么」永远不会对不上；只写用户看得懂的改动。 */
 var CHANGELOG = [
+{v:'102', date:'2026-11-30', items:[
+'精简记账界面：移除「公司报销」勾选项，保留总览界面的报销开关与明细入口'
+]},
 {v:'101', date:'2026-11-30', items:[
 '修复弹窗表单容器左侧无内边距导致输入框聚焦边框被裁切的问题'
 ]},
@@ -3050,9 +3053,6 @@ account_id: accId,
 amount: amount,
 note: document.getElementById('tx-note').value.trim()
 };
-if (txType !== 'transfer'){
-payload.reimbursable = document.getElementById('tx-reimb').checked;
-}
 if (txType === 'transfer'){
 payload.to_account_id = document.getElementById('tx-to').value;
 } else {
@@ -3068,9 +3068,6 @@ var keepMonth = d.value.slice(0,7);
 document.getElementById('led-month').value = keepMonth;
 document.getElementById('tx-amount').value = '';
 document.getElementById('tx-note').value = '';
-/* 报销是「这一笔」的属性，不清掉就会带到下一笔：
-帮同事记完报销再记自己的咖啡，咖啡也被算作报销而从统计里剔除。 */
-document.getElementById('tx-reimb').checked = false;
 await reload();
 var amEl = document.getElementById('tx-amount');
 if (amEl && amEl.focus){ try { amEl.focus({preventScroll:true}); } catch(e){ amEl.focus(); } }
