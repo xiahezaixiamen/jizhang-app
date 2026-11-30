@@ -2304,18 +2304,62 @@ options: Object.assign(baseOpts(), {scales:{x:{display:false}, y:{display:false}
 plugins:{legend:{display:false}, tooltip:{enabled:false},
 title:{display:true, text:'所选区间内还没有足够的数据点', color:cssv('--ink-faint','rgba(60,60,67,.45)'), font:{size:12, weight:'400'}}}})});
 }
-/* 近 30 天每日支出：与洞察区「近 30 天支出」同口径（含自动支出、排除报销与未来）。
-柱子看节奏，虚线是区间日均，一眼能看出哪几天超支。 */
+/* 近 30 天每日支出：与洞察区「近 30 天支出」同口径（含自动支出、排除报销与未来），
+并支持点击某天手动排除大额/分期支出，避免拉高日均。 */
+var DAILY_EXCL_KEY = 'jz_ana_daily_excl';
+function getDailyExcl(){
+try { return JSON.parse(localStorage.getItem(DAILY_EXCL_KEY) || '{}') || {}; }
+catch(e){ return {}; }
+}
+function setDailyExcl(map){
+try { localStorage.setItem(DAILY_EXCL_KEY, JSON.stringify(map || {})); } catch(e){}
+}
+function openAnaDailyDayModal(iso){
+var rows = spendIn(iso, iso);
+if (!rows.length) return;
+var excl = getDailyExcl();
+var body = '<div class="muted small" style="margin-bottom:10px">取消勾选可将大额或分期支出从「近 30 天统计」中排除（不影响实际账目）：</div>' +
+'<div class="rows" style="max-height:45vh">' +
+rows.map(function(t){
+var checked = !excl[t.id];
+var label = esc(t.note || t.category || '支出');
+var amtText = privacyOn ? PRIVACY_MASK : money(t.amount);
+return '<label class="row" style="justify-content:space-between;padding:8px 10px;border-radius:10px;background:var(--fill);cursor:pointer">' +
+'<span style="display:flex;align-items:center;gap:8px;min-width:0">' +
+'<input type="checkbox" class="ana-daily-chk" data-tx-id="' + esc(t.id) + '"' + (checked ? ' checked' : '') + ' style="width:16px;height:16px;accent-color:var(--primary);flex:0 0 auto">' +
+'<span class="name" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + label +
+(t.category ? ' <small>' + esc(t.category) + '</small>' : '') + '</span>' +
+'</span>' +
+'<b style="font-variant-numeric:tabular-nums;flex:0 0 auto">' + amtText + '</b>' +
+'</label>';
+}).join('') +
+'</div>';
+openModal(iso + ' 支出明细', body, function(){
+var next = getDailyExcl();
+var chks = document.querySelectorAll('#modal-body .ana-daily-chk');
+for (var i = 0; i < chks.length; i++){
+var id = chks[i].getAttribute('data-tx-id');
+if (!id) continue;
+if (chks[i].checked) delete next[id];
+else next[id] = 1;
+}
+setDailyExcl(next);
+renderAnalysis();
+}, '应用');
+}
 var t0 = today();
 var from30 = shiftDate(t0, -29);
-var list30 = spendIn(from30, t0);
+var exclMap = getDailyExcl();
+var rawList30 = spendIn(from30, t0);
+var list30 = rawList30.filter(function(t){ return !exclMap[t.id]; });
 var byDay = {};
 list30.forEach(function(t){ byDay[t.date] = (byDay[t.date] || 0) + t.amount; });
-var days = [], vals = [], peak = {date:'', amount:0};
+var days = [], isoDays = [], vals = [], peak = {date:'', amount:0};
 for (var di = 0; di < 30; di++){
 var d = shiftDate(from30, di);
 var v = byDay[d] || 0;
 days.push(d.slice(5));
+isoDays.push(d);
 vals.push(Math.round(v * 100) / 100);
 if (v > peak.amount) peak = {date: d, amount: v};
 }
@@ -2325,9 +2369,9 @@ var dailyNote = document.getElementById('ana-daily-note');
 if (dailyNote) dailyNote.textContent = privacyOn
 ? '近 30 天 · 日均 ' + PRIVACY_MASK
 : (list30.length
-? '日均 ' + money(avg30) + ' · 最高 ' + money(peak.amount) + '（' + peak.date.slice(5) + '）'
-: '近 30 天还没有支出记录');
-if (total30 > 0){
+? '日均 ' + money(avg30) + ' · 最高 ' + money(peak.amount) + '（' + peak.date.slice(5) + '）· 点击柱子可排除大额'
+: (rawList30.length ? '已排除全部记录（点击图表可恢复）' : '近 30 天还没有支出记录'));
+if (rawList30.length > 0){
 draw('c-ana-daily', {
 type: 'bar',
 data: {
@@ -2340,8 +2384,18 @@ borderColor:'#ff9500', borderWidth:1.5, borderDash:[4,4],
 pointRadius:0, pointHoverRadius:0, fill:false, order:1}
 ]
 },
-options: baseOpts({plugins:{legend:{display:true, position:'top', align:'end',
-labels:{boxWidth:8, boxHeight:8, font:{size:11}, color:cssv('--ink-soft','rgba(60,60,67,.7)')}}}})
+options: baseOpts({
+onClick: function(evt, _els, chart){
+if (!chart || typeof chart.getElementsAtEventForMode !== 'function') return;
+var pts = chart.getElementsAtEventForMode(evt, 'index', {intersect: false}, true);
+if (pts && pts.length){
+var iso = isoDays[pts[0].index];
+if (iso) openAnaDailyDayModal(iso);
+}
+},
+plugins:{legend:{display:true, position:'top', align:'end',
+labels:{boxWidth:8, boxHeight:8, font:{size:11}, color:cssv('--ink-soft','rgba(60,60,67,.7)')}}}
+})
 });
 } else {
 draw('c-ana-daily', {type:'bar', data:{labels:[], datasets:[]},
@@ -2424,6 +2478,9 @@ return c.size;
 CHANGELOG 第一条的 v 必须等于当前版本（release.py 会校验），
 所以「版本号」和「这次改了什么」永远不会对不上；只写用户看得懂的改动。 */
 var CHANGELOG = [
+{v:'103', date:'2026-11-30', items:[
+'分析页「近 30 天支出」支持点击任意一天，手动勾选或排除分期/大额支出，实时重算日均消费'
+]},
 {v:'102', date:'2026-11-30', items:[
 '精简记账界面：移除「公司报销」勾选项，保留总览界面的报销开关与明细入口'
 ]},
