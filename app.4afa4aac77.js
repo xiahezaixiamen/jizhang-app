@@ -1234,6 +1234,7 @@ balEl.className = neg ? 'red' : (pos ? 'green' : '');
 balEl.innerHTML = (neg ? '−' : (pos ? '+' : '')) +
 rollSpan(Math.abs(m.balance), moneyShort(Math.abs(m.balance)));
 }
+renderSurplusCheer(m);
 /* 支出构成：与明细页同一个 monthStats.byCat 口径（含自动支出、排除报销） */
 var cats = Object.keys(m.byCat || {}).sort(function(a,b){ return m.byCat[b] - m.byCat[a]; });
 var catTotal = cats.reduce(function(s,c){ return s + m.byCat[c]; }, 0);
@@ -1384,6 +1385,113 @@ document.getElementById('ov-accounts').innerHTML = db.accounts.length
 ? '<table><thead><tr><th>账户</th><th>类型</th><th class="num">当前余额</th><th style="text-align:right">操作</th></tr></thead><tbody>' + body + '</tbody></table>'
 : '<div class="empty">还没有账户，点击右上角「添加账户」开始</div>';
 if (typeof renderOverviewExtras === 'function') renderOverviewExtras();
+}
+function renderSurplusCheer(m){
+var el = document.getElementById('ov-surplus-cheer');
+if (!el) return;
+var hasFlow = (m.income > 0.005 || m.expense > 0.005);
+var sal = (typeof salLoad === 'function') ? salLoad() : null;
+var salMonthly = (sal && sal.monthly > 0.005) ? sal.monthly : 0;
+var baseInc = m.income > 0.005 ? m.income : salMonthly;
+var usedSal = !(m.income > 0.005) && salMonthly > 0.005;
+if (!hasFlow && !usedSal){
+el.className = 'ov-surplus-cheer';
+el.innerHTML = '';
+return;
+}
+/* 隐私模式：不暴露任何真实金额、百分比、进度条填充或达标/新高状态 */
+if (privacyOn){
+el.className = 'ov-surplus-cheer priv';
+el.innerHTML =
+'<div class="sc-head">' +
+'<span class="sc-badge">储蓄率 ' + PRIVACY_MASK + '</span>' +
+'<span class="sc-meta">50/30/20 准则 · 隐私模式已隐藏</span>' +
+'</div>' +
+'<div class="sc-bar-wrap"><div class="sc-bar-fill" style="width:0%"></div><span class="sc-mark" aria-hidden="true"></span></div>';
+return;
+}
+/* 历史近 6 个月有收支记录的月份，用于纵向自我对比 */
+var ym = thisMonth();
+var hist = [];
+for (var i = 1; i <= 6; i++){
+var st = monthStats(monthShift(ym, -i));
+if (st.income > 0.005 || st.expense > 0.005) hist.push(st.balance);
+}
+var n3 = Math.min(3, hist.length);
+var avg3 = n3 ? hist.slice(0, n3).reduce(function(s, v){ return s + v; }, 0) / n3 : 0;
+var max6 = hist.length ? Math.max.apply(null, hist) : 0;
+var cls = 'mid', badge = '', meta = '', msg = '', barW = 0, showBar = false;
+if (baseInc > 0.005){
+showBar = true;
+var balForRate = usedSal ? (baseInc - m.expense) : m.balance;
+var rate = balForRate / baseInc * 100;
+var rateStr = (Math.round(rate * 10) / 10).toFixed(1) + '%';
+var target20 = baseInc * 0.2;
+var diff20 = balForRate - target20;
+barW = Math.max(0, Math.min(100, rate / 50 * 100));
+meta = usedSal ? '按月薪基准估算 · 50/30/20 准则' : '50/30/20 国际储蓄准则';
+if (rate >= 35){
+cls = 'great';
+badge = '储蓄率 ' + rateStr + ' · 高自律';
+msg = '已达 FIRE 级高储蓄区间，超出 20% 健康线 <b>' + moneyShort(diff20) + '</b>';
+} else if (rate >= 20){
+cls = 'good';
+badge = '储蓄率 ' + rateStr + ' · 已达标';
+msg = '跑赢 20% 国际健康储蓄线，多存下 <b>' + moneyShort(diff20) + '</b>';
+} else if (rate >= 10){
+cls = 'mid';
+badge = '储蓄率 ' + rateStr + ' · 稳步积累';
+msg = '距 20% 健康储蓄线仅差 <b>' + moneyShort(-diff20) + '</b>，再坚持一下';
+} else if (rate >= 0){
+cls = 'mid';
+badge = '储蓄率 ' + rateStr + ' · 守住正结余';
+msg = '本月保持正结余，距 20% 健康线还差 <b>' + moneyShort(-diff20) + '</b>';
+} else {
+cls = 'low';
+badge = '本月暂为负结余';
+msg = '距收支平衡差 <b>' + moneyShort(Math.abs(balForRate)) + '</b>，后续收入入账后会自动回正';
+}
+} else {
+cls = m.balance >= 0 ? 'mid' : 'low';
+badge = m.balance >= 0 ? '正结余' : '暂为负结余';
+meta = '记入本月收入或设置月薪后可计算储蓄率';
+msg = m.balance >= 0
+? '本月已结余 <b>' + moneyShort(m.balance) + '</b>'
+: '本月暂未记入收入，当前支出 <b>' + moneyShort(m.expense) + '</b>';
+}
+/* 副维度：个人历史纵向成长激励 */
+var histHtml = '';
+if (hist.length >= 1 && !usedSal){
+var parts = [];
+if (hist.length >= 2 && m.balance > 0.005 && m.balance > max6 + 0.005){
+parts.push('<span class="sc-hist-tag">创近 ' + hist.length + ' 个月新高</span>');
+}
+var vsAvg = m.balance - avg3;
+if (vsAvg > 0.005){
+var pctUp = avg3 > 0.005 ? ' (+' + Math.round(vsAvg / avg3 * 100) + '%)' : '';
+parts.push('<span>比近 ' + n3 + ' 月均值多存 <b>' + moneyShort(vsAvg) + '</b>' + pctUp + '</span>');
+} else if (avg3 > 0.005){
+parts.push('<span>近 ' + n3 + ' 月平均结余 ' + moneyShort(avg3) + '</span>');
+}
+if (parts.length){
+histHtml = '<div class="sc-hist">' + parts.join('') + '</div>';
+}
+}
+el.className = 'ov-surplus-cheer ' + cls;
+el.innerHTML =
+'<div class="sc-head">' +
+'<span class="sc-badge">' + badge + '</span>' +
+'<span class="sc-meta">' + meta + '</span>' +
+'</div>' +
+'<div class="sc-msg">' + msg + '</div>' +
+(showBar
+? '<div class="sc-bar-wrap" role="progressbar" aria-valuenow="' + Math.round(barW) + '" aria-valuemin="0" aria-valuemax="100">' +
+'<div class="sc-bar-fill" style="width:' + barW.toFixed(1) + '%"></div>' +
+'<span class="sc-mark" aria-hidden="true"></span>' +
+'</div>' +
+'<div class="sc-scale"><span>0%</span><span class="sc-20">20% 健康线</span><span>50%+</span></div>'
+: '') +
+histHtml;
 }
 function metricCard(lab, val, foot, cls, ri){
 return '<div class="metric"><div class="lab">' + lab + '</div>' +
@@ -2478,6 +2586,9 @@ return c.size;
 CHANGELOG 第一条的 v 必须等于当前版本（release.py 会校验），
 所以「版本号」和「这次改了什么」永远不会对不上；只写用户看得懂的改动。 */
 var CHANGELOG = [
+{v:'110', date:'2026-11-30', items:[
+'总览页「本月结余」新增数据激励条：基于 50/30/20 国际储蓄准则可视化展示储蓄率与 20% 健康线刻度，并对比近 3 个月均值与近半年新高给出正向数据反馈'
+]},
 {v:'109', date:'2026-11-30', items:[
 '心愿单新增「三维度科学消费评估」：可视化展示 50/30/20 弹性预算占用率、1% 年收入冷静期红线与流动余额冲击度，自动给出理性购买建议'
 ]},
