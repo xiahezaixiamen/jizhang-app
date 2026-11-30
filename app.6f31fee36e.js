@@ -2613,6 +2613,9 @@ return c.size;
 CHANGELOG 第一条的 v 必须等于当前版本（release.py 会校验），
 所以「版本号」和「这次改了什么」永远不会对不上；只写用户看得懂的改动。 */
 var CHANGELOG = [
+{v:'113', date:'2026-11-30', items:[
+'修复心愿单编辑弹窗中无法删除心愿的问题，新增明确的「删除心愿」按钮'
+]},
 {v:'112', date:'2026-11-30', items:[
 '月度结余激励条右上角「准则说明」改为简洁的圆圈 i 信息图标按钮'
 ]},
@@ -5659,7 +5662,10 @@ var body =
 '<div class="field"><label for="w-cat">分类</label><select id="w-cat">' + cats + '</select></div>' +
 '<div class="field"><label for="w-note">备注（可选）</label>' +
 '<input type="text" id="w-note" maxlength="60" placeholder="颜色 / 型号 / 理由" value="' + esc(cur ? (cur.note || '') : '') + '"></div>' +
-(cur ? '<div style="margin-top:4px"><button class="btn btn-sm" type="button" data-act="wish-buy" data-id="' + esc(cur.id) + '">已购入，转记一笔支出</button></div>' : '');
+(cur ? '<div style="margin-top:4px;display:flex;gap:8px;flex-wrap:wrap">' +
+'<button class="btn btn-sm" type="button" data-act="wish-buy" data-id="' + esc(cur.id) + '">已购入，转记一笔支出</button>' +
+'<button class="btn btn-sm btn-danger" type="button" data-act="wish-del" data-id="' + esc(cur.id) + '">删除心愿</button>' +
+'</div>' : '');
 openModal(cur ? '编辑心愿商品' : '添加心愿商品', body, function(){
 var name = (document.getElementById('w-name').value || '').trim();
 var price = +String(document.getElementById('w-price').value || '').trim();
@@ -5680,10 +5686,7 @@ next.unshift(item);
 }
 saveWishlist(next);
 renderWishlist();
-}, '保存', false, 'btn-primary', cur ? function(){
-saveWishlist(loadWishlist().filter(function(x){ return x.id !== cur.id; }));
-renderWishlist();
-} : null);
+}, '保存', false, 'btn-primary');
 }
 ACTIONS['reimb-list'] = function(){ openReimbModal(); };
 ACTIONS['mb-prev'] = function(){ mbShift(-1); };
@@ -5695,6 +5698,12 @@ if (d && typeof ledOpenDay === 'function') ledOpenDay(d);
 ACTIONS['ach-detail'] = function(id){ openBadgeDetail(id); };
 ACTIONS['wish-add'] = function(){ openWishModal(null); };
 ACTIONS['wish-edit'] = function(id){ openWishModal(id); };
+ACTIONS['wish-del'] = function(id){
+if (!id) return;
+saveWishlist(loadWishlist().filter(function(x){ return x.id !== id; }));
+closeModal();
+renderWishlist();
+};
 ACTIONS['wish-buy'] = function(id){
 var cur = loadWishlist().filter(function(x){ return x.id === id; })[0];
 if (!cur) return;
