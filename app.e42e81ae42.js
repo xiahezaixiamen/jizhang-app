@@ -1482,6 +1482,7 @@ el.innerHTML =
 '<div class="sc-head">' +
 '<span class="sc-badge">' + badge + '</span>' +
 '<span class="sc-meta">' + meta + '</span>' +
+'<button type="button" class="sc-help" onclick="openSurplusHelp()">准则说明 ›</button>' +
 '</div>' +
 '<div class="sc-msg">' + msg + '</div>' +
 (showBar
@@ -1492,6 +1493,26 @@ el.innerHTML =
 '<div class="sc-scale"><span>0%</span><span class="sc-20">20% 健康线</span><span>50%+</span></div>'
 : '') +
 histHtml;
+}
+function openSurplusHelp(){
+var body =
+'<div class="sc-explain">' +
+'<p><b>1. 什么是 50/30/20 国际储蓄准则？</b><br>' +
+'这是个人理财中广泛使用的收支分配基准：将税后收入的 <b>50%</b> 用于房租、吃饭等必需开销，<b>30%</b> 用于娱乐、购物等弹性消费，<b>至少 20% 存下来作为结余</b>。</p>' +
+'<p><b>2. 储蓄率怎么算？</b><br>' +
+'储蓄率 = <code>本月结余 ÷ 本月收入</code>（若本月暂未记入收入，则按「算薪」页设置的月薪估算）。</p>' +
+'<ul>' +
+'<li><b>≥ 35%（高自律）：</b>达到 FIRE 级高储蓄水平，抗风险与攒钱速度极快。</li>' +
+'<li><b>20% – 34%（已达标）：</b>跑赢 20% 国际健康储蓄线，财务状态健康。</li>' +
+'<li><b>10% – 19%（稳步积累）：</b>保持正向储蓄，系统会提示距离 20% 健康线还差多少。</li>' +
+'<li><b>0% – 9%（守住正结余）：</b>本月没有超支，继续控制弹性支出即可提升。</li>' +
+'</ul>' +
+'<p><b>3. 为什么要和自己的历史比？</b><br>' +
+'每个人的收入与城市开销不同，和网上的“同龄人平均”对比意义不大。系统会自动对比你<b>近 3 个月的平均结余</b>和<b>近 6 个月最高纪录</b>，只要比过去的自己多存一点，就是实打实的进步。</p>' +
+'</div>';
+if (typeof openModal === 'function'){
+openModal('月度结余评估说明', body, function(){ return true; }, '知道了', true);
+}
 }
 function metricCard(lab, val, foot, cls, ri){
 return '<div class="metric"><div class="lab">' + lab + '</div>' +
@@ -2586,6 +2607,9 @@ return c.size;
 CHANGELOG 第一条的 v 必须等于当前版本（release.py 会校验），
 所以「版本号」和「这次改了什么」永远不会对不上；只写用户看得懂的改动。 */
 var CHANGELOG = [
+{v:'111', date:'2026-11-30', items:[
+'月度结余激励条新增「准则说明 ›」弹窗：通俗解释 50/30/20 国际储蓄准则、储蓄率计算公式、各档位含义及个人历史对比逻辑'
+]},
 {v:'110', date:'2026-11-30', items:[
 '总览页「本月结余」新增数据激励条：基于 50/30/20 国际储蓄准则可视化展示储蓄率与 20% 健康线刻度，并对比近 3 个月均值与近半年新高给出正向数据反馈'
 ]},
