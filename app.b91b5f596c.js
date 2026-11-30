@@ -1482,7 +1482,13 @@ el.innerHTML =
 '<div class="sc-head">' +
 '<span class="sc-badge">' + badge + '</span>' +
 '<span class="sc-meta">' + meta + '</span>' +
-'<button type="button" class="sc-help" onclick="openSurplusHelp()">准则说明 ›</button>' +
+'<button type="button" class="sc-help" onclick="openSurplusHelp()" aria-label="准则说明" title="准则说明">' +
+'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+'<circle cx="12" cy="12" r="9.5"/>' +
+'<circle cx="12" cy="8" r=".8" fill="currentColor" stroke="none"/>' +
+'<path d="M12 11.5v5"/>' +
+'</svg>' +
+'</button>' +
 '</div>' +
 '<div class="sc-msg">' + msg + '</div>' +
 (showBar
@@ -2607,6 +2613,9 @@ return c.size;
 CHANGELOG 第一条的 v 必须等于当前版本（release.py 会校验），
 所以「版本号」和「这次改了什么」永远不会对不上；只写用户看得懂的改动。 */
 var CHANGELOG = [
+{v:'112', date:'2026-11-30', items:[
+'月度结余激励条右上角「准则说明」改为简洁的圆圈 i 信息图标按钮'
+]},
 {v:'111', date:'2026-11-30', items:[
 '月度结余激励条新增「准则说明 ›」弹窗：通俗解释 50/30/20 国际储蓄准则、储蓄率计算公式、各档位含义及个人历史对比逻辑'
 ]},
