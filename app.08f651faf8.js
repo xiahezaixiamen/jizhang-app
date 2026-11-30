@@ -2478,6 +2478,9 @@ return c.size;
 CHANGELOG 第一条的 v 必须等于当前版本（release.py 会校验），
 所以「版本号」和「这次改了什么」永远不会对不上；只写用户看得懂的改动。 */
 var CHANGELOG = [
+{v:'109', date:'2026-11-30', items:[
+'心愿单新增「三维度科学消费评估」：可视化展示 50/30/20 弹性预算占用率、1% 年收入冷静期红线与流动余额冲击度，自动给出理性购买建议'
+]},
 {v:'108', date:'2026-11-30', items:[
 '紧急修复移动端顶部毛玻璃导致底部导航栏错位跑到屏幕上方的问题'
 ]},
@@ -5380,6 +5383,69 @@ tags.push({text: '约 ' + (price / avgDay).toFixed(1) + ' 天日常花销', cls:
 }
 return tags;
 }
+function wishEval(price){
+if (privacyOn || !(price > 0)) return null;
+var sc = typeof salLoad === 'function' ? salLoad() : null;
+var monthly = (sc && sc.monthly > 0) ? sc.monthly : 0;
+var dailyAccs = typeof accountsByRole === 'function' ? accountsByRole('daily') : [];
+var spendable = dailyAccs.reduce(function(s, a){
+return s + (typeof accountBalance === 'function' ? accountBalance(a.id) : 0);
+}, 0);
+if (!monthly && !(spendable > 0)) return null;
+var dims = [];
+var rank = {ok:0, info:1, warn:2, bad:3};
+var worst = 'ok', reason = '';
+function bump(lv, msg){
+if (rank[lv] > rank[worst]){ worst = lv; reason = msg; }
+}
+if (monthly > 0){
+var wantsCap = monthly * 0.3;
+var wantsPct = Math.round(price / wantsCap * 100);
+var wLv = wantsPct > 100 ? 'bad' : (wantsPct >= 50 ? 'warn' : (wantsPct >= 15 ? 'info' : 'ok'));
+dims.push({
+name: '50/30/20 弹性预算',
+val: wantsPct + '%',
+pct: Math.min(100, Math.max(4, wantsPct)),
+lv: wLv
+});
+if (wLv === 'bad') bump('bad', '单品已超出 50/30/20 整月非必需预算上限（' + wantsPct + '%），建议暂缓 30 天评估刚需性');
+else if (wLv === 'warn') bump('warn', '占整月 30% 弹性预算的 ' + wantsPct + '%，建议先单独攒预算再入手');
+else if (wLv === 'info') bump('info', '占整月弹性预算 ' + wantsPct + '%，建议冷静 72 小时确认非冲动消费');
+var yr1 = monthly * 12 * 0.01;
+var yrRatio = price / yr1;
+var yLv = yrRatio >= 2 ? 'bad' : (yrRatio >= 1 ? 'warn' : (yrRatio >= 0.5 ? 'info' : 'ok'));
+dims.push({
+name: '1% 年收入红线',
+val: yrRatio.toFixed(1) + '×',
+pct: Math.min(100, Math.max(4, Math.round(yrRatio * 50))),
+lv: yLv
+});
+if (yLv === 'bad') bump('bad', '已达年收入 1% 红线的 ' + yrRatio.toFixed(1) + ' 倍，不建议冲动购买，建议冷静 30 天');
+else if (yLv === 'warn') bump('warn', '已触发「1% 年收入」冷静期红线（' + yrRatio.toFixed(1) + '×），建议冷静 14 天再决策');
+else if (yLv === 'info') bump('info', '接近 1% 年收入冷静线，建议先放购物车冷静 3 天');
+}
+if (spendable > 0){
+var liqPct = Math.round(price / spendable * 100);
+var lLv = (price > spendable || liqPct >= 50) ? 'bad' : (liqPct >= 30 ? 'warn' : (liqPct >= 15 ? 'info' : 'ok'));
+dims.push({
+name: '流动余额冲击',
+val: price > spendable ? '超额' : (liqPct + '%'),
+pct: Math.min(100, Math.max(4, liqPct)),
+lv: lLv
+});
+if (lLv === 'bad') bump('bad', price > spendable ? '已超出当前可花余额，不建议透支购买' : '消耗超半数可用活期余额（' + liqPct + '%），会削弱应急缓冲');
+else if (lLv === 'warn') bump('warn', '占当前可花余额 ' + liqPct + '%，建议保留流动性安全垫后再买');
+else if (lLv === 'info') bump('info', '占可花余额 ' + liqPct + '%，建议冷静 72 小时再决定');
+}
+var labels = {
+ok: '财务友好',
+info: '建议冷静 3 天',
+warn: '触发冷静期',
+bad: '不建议立即购买'
+};
+if (worst === 'ok') reason = '三项指标均在健康安全区间内，不影响本月财务节奏，可安心入手';
+return {lv: worst, label: labels[worst], reason: reason, dims: dims};
+}
 function renderWishlist(){
 var body = document.getElementById('wish-body');
 var cnt = document.getElementById('wish-count');
@@ -5396,18 +5462,37 @@ if (!list.length){
 html = '<div class="muted small" style="padding:2px 0 4px">记录想买的商品（如耳机、相机），自动联动算薪、可花余额与日常花销帮你做价值换算。</div>';
 } else {
 html = '<div class="wish-list">' + list.map(function(it){
-var tags = wishMetrics(+it.price || 0).map(function(tg){
+var price = +it.price || 0;
+var tags = wishMetrics(price).map(function(tg){
 return '<span class="wish-tag' + (tg.cls ? ' ' + tg.cls : '') + '">' + esc(tg.text) + '</span>';
 }).join('');
+var ev = wishEval(price);
+var evalHtml = '';
+if (ev){
+evalHtml = '<div class="wish-eval">' +
+'<div class="wish-verdict">' +
+'<span class="wish-badge is-' + ev.lv + '">' + esc(ev.label) + '</span>' +
+'<span class="wish-reason">' + esc(ev.reason) + '</span>' +
+'</div>' +
+'<div class="wish-dims">' + ev.dims.map(function(d){
+return '<div class="wish-dim">' +
+'<div class="wish-dim-top"><span>' + esc(d.name) + '</span><b class="is-' + d.lv + '">' + esc(d.val) + '</b></div>' +
+'<div class="wish-bar"><i class="is-' + d.lv + '" style="width:' + d.pct + '%"></i></div>' +
+'</div>';
+}).join('') + '</div>' +
+'</div>';
+}
 return '<div class="wish-item" data-act="wish-edit" data-id="' + esc(it.id) + '">' +
 '<div class="wish-head">' +
 '<span class="wish-nm">' + catIcon(it.category || '购物') + esc(it.name) + '</span>' +
-'<span class="wish-amt">' + money(+it.price || 0) + '</span>' +
+'<span class="wish-amt">' + money(price) + '</span>' +
 '</div>' +
 '<div class="wish-tags">' + tags + '</div>' +
+evalHtml +
 (it.note ? '<div class="wish-note">' + esc(it.note) + '</div>' : '') +
 '</div>';
-}).join('') + '</div>';
+}).join('') + '</div>' +
+(privacyOn ? '' : '<div class="wish-method">评估依据：50/30/20 弹性预算（月薪 30%）、1% 年收入冷静期法则、流动余额安全线</div>');
 }
 html += '<div class="wish-foot">' +
 '<span class="muted small">点击商品可修改、删除或直接记账</span>' +
