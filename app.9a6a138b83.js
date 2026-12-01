@@ -766,8 +766,9 @@ interaction: {mode:'index', intersect:false},
 plugins: {
 legend: {display:false},
 tooltip: {
-backgroundColor:tip, padding:10, cornerRadius:8,
-titleFont:{size:12}, bodyFont:{size:12},
+backgroundColor:tip, padding:10, cornerRadius:10,
+borderWidth:1, borderColor:'rgba(255,255,255,.14)', boxPadding:4,
+titleFont:{size:12, weight:'600'}, bodyFont:{size:12},
 callbacks: {
 label: function(ctx){
 var v = ctx.parsed;
@@ -1335,7 +1336,12 @@ wealthN = accountsByRole('wealth').length, holdN = accountsByRole('hold').length
 var heroVal = document.getElementById('ov-hero-val');
 if (heroVal){
 heroVal.className = 'ov-hero-val' + (dailySum < -0.005 ? ' red' : '');
-heroVal.innerHTML = rollSpan(dailySum, moneyShort(dailySum));
+var heroStr = moneyShort(dailySum);
+if (!privacyOn && typeof heroStr === 'string'){
+heroStr = heroStr.replace(/^([−\-]?¥)/, '<span class="amt-sym">$1</span>')
+.replace(/(\.\d+)$/, '<span class="amt-dec">$1</span>');
+}
+heroVal.innerHTML = rollSpan(dailySum, heroStr);
 }
 var heroFoot = document.getElementById('ov-hero-foot');
 if (heroFoot) heroFoot.textContent = dailyN
@@ -2736,6 +2742,9 @@ return c.size;
 CHANGELOG 第一条的 v 必须等于当前版本（release.py 会校验），
 所以「版本号」和「这次改了什么」永远不会对不上；只写用户看得懂的改动。 */
 var CHANGELOG = [
+{v:'121', date:'2026-12-01', items:[
+'升级数字排版（等宽数字对齐、首页主金额符号与小数主次混排）、按钮轻按与 Toast 弹性动效，以及图表提示框细节'
+]},
 {v:'120', date:'2026-12-01', items:[
 '增强「自然月 / 发薪周期」切换动效：新增胶囊滑块平移动画与两段式淡出淡入过渡'
 ]},
