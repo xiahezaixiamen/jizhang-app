@@ -331,9 +331,11 @@
     if (!isFinite(bal) || Math.abs(bal) > MAX_AMOUNT) throw new Error('初始余额超出允许范围');
     bal = Math.round(bal * 100) / 100;
     var idate = d.initial_date ? checkDate(d.initial_date) : todayStr();
+    var rawFc = clip(d.fundCode || d.fund_code, 6);
+    var fc = (typ === 'fund' && /^\d{6}$/.test(rawFc)) ? rawFc : '';
     var row = {
       id: newId(), name: name, type: typ, initial_balance: bal, initial_date: idate,
-      note: clip(d.note, 100), parentAccountId: '', _seq: nextSeq(),
+      note: clip(d.note, 100), parentAccountId: '', fundCode: fc, _seq: nextSeq(),
       created_at: new Date().toISOString()
     };
     return write([{ op: 'put', store: 'accounts', value: row }]).then(function () { return row; });
@@ -362,7 +364,12 @@
       }
       if ('initial_date' in d) next.initial_date = checkDate(d.initial_date);
       if ('note' in d) next.note = clip(d.note, 100);
+      if ('fundCode' in d || 'fund_code' in d) {
+        var rawFc = clip(d.fundCode || d.fund_code, 6);
+        next.fundCode = /^\d{6}$/.test(rawFc) ? rawFc : '';
+      }
       if (next.type !== WEALTH_TYPE) next.parentAccountId = '';
+      if (next.type !== 'fund') next.fundCode = '';
       return write([{ op: 'put', store: 'accounts', value: next }]).then(function () { return { ok: true }; });
     });
   }
@@ -737,11 +744,13 @@
       if (bal !== bal) bal = 0;
       var idate = '';
       try { idate = a.initial_date ? checkDate(a.initial_date) : ''; } catch (e) { idate = ''; }
+      var rawFc = clip(a.fundCode || a.fund_code, 6);
+      var fc = (typ === 'fund' && /^\d{6}$/.test(rawFc)) ? rawFc : '';
       accOps.push({
         op: 'put', store: 'accounts', value: {
           id: aid, name: clip(a.name, 50) || '未命名账户', type: typ,
           initial_balance: bal, initial_date: idate,
-          note: clip(a.note, 100), parentAccountId: '', _seq: ++order,
+          note: clip(a.note, 100), parentAccountId: '', fundCode: fc, _seq: ++order,
           created_at: new Date().toISOString()
         }
       });
