@@ -682,8 +682,7 @@ type: (a.type === 'cash' ? 'deposit' : (TYPE_META[a.type] ? a.type : 'other')),
 initial_balance: +a.initial_balance || 0,
 initial_date: a.initial_date || '',
 note: a.note || '',
-parentAccountId: a.parentAccountId || a.parent_account_id || '',
-fundCode: a.fundCode || a.fund_code || ''
+parentAccountId: a.parentAccountId || a.parent_account_id || ''
 };
 });
 var transactions = (d.transactions || []).map(function(t){
@@ -1386,7 +1385,6 @@ document.getElementById('ov-accounts').innerHTML = db.accounts.length
 ? '<table><thead><tr><th>账户</th><th>类型</th><th class="num">当前余额</th><th style="text-align:right">操作</th></tr></thead><tbody>' + body + '</tbody></table>'
 : '<div class="empty">还没有账户，点击右上角「添加账户」开始</div>';
 if (typeof renderOverviewExtras === 'function') renderOverviewExtras();
-if (typeof renderFundLive === 'function') renderFundLive();
 }
 function renderSurplusCheer(m){
 var el = document.getElementById('ov-surplus-cheer');
@@ -1528,250 +1526,8 @@ return '<div class="metric"><div class="lab">' + lab + '</div>' +
 (ri == null ? '' : ' data-ri="' + ri + '"') + '>' + val + '</div>' +
 '<div class="foot">' + foot + '</div></div>';
 }
-/* ================= 基金实时估值面板 ================= */
-var FUND_QUOTE_KEY = 'jz_fund_quotes_v1';
-var FUND_SYNC_KEY = 'jz_fund_synced_v1';
-var fundQuotes = (function(){
-try { return JSON.parse(localStorage.getItem(FUND_QUOTE_KEY) || '{}') || {}; } catch(e){ return {}; }
-})();
-var fundFetching = false;
-var fundAutoTried = false;
-function fundSyncedMap(){
-try { return JSON.parse(localStorage.getItem(FUND_SYNC_KEY) || '{}') || {}; } catch(e){ return {}; }
-}
-function markFundSynced(aid, qDate, pct){
-var m = fundSyncedMap();
-m[aid] = {date: qDate, pct: pct};
-try { localStorage.setItem(FUND_SYNC_KEY, JSON.stringify(m)); } catch(e){}
-}
-function saveFundQuotes(){
-try { localStorage.setItem(FUND_QUOTE_KEY, JSON.stringify(fundQuotes)); } catch(e){}
-}
-function fundCodedAccounts(){
-return db.accounts.filter(function(a){
-return (a.type === 'fund' || a.type === 'bankwealth') && /^\d{6}$/.test(a.fundCode || '');
-});
-}
-function fetchSingleFundJsonp(code){
-return new Promise(function(resolve){
-var done = false;
-var s = document.createElement('script');
-var timer = setTimeout(function(){ finish(null); }, 4500);
-function finish(data){
-if (done) return;
-done = true;
-clearTimeout(timer);
-if (s.parentNode) s.parentNode.removeChild(s);
-resolve(data);
-}
-window.jsonpgz = function(d){
-if (d && d.fundcode === code){
-finish({
-code: d.fundcode,
-name: d.name || '',
-pct: parseFloat(d.gszzl),
-gztime: d.gztime || '',
-jzrq: d.jzrq || '',
-fetchedAt: Date.now(),
-error: isNaN(parseFloat(d.gszzl))
-});
-} else {
-finish(null);
-}
-};
-s.onerror = function(){ finish(null); };
-s.src = 'https://fundgz.1234567.com.cn/js/' + encodeURIComponent(code) + '.js?rt=' + Date.now();
-document.head.appendChild(s);
-});
-}
-async function refreshFundQuotes(force){
-if (fundFetching) return;
-var list = fundCodedAccounts();
-if (!list.length) return;
-var codes = [], seen = {};
-list.forEach(function(a){
-if (!seen[a.fundCode]){ seen[a.fundCode] = 1; codes.push(a.fundCode); }
-});
-var now = Date.now();
-var need = codes.filter(function(c){
-if (force) return true;
-var q = fundQuotes[c];
-return !q || q.error || (now - (q.fetchedAt || 0) > 5 * 60 * 1000);
-});
-if (!need.length){ renderFundLive(); return; }
-fundFetching = true;
-renderFundLive();
-for (var i = 0; i < need.length; i++){
-var c = need[i];
-var res = await fetchSingleFundJsonp(c);
-if (res && !res.error){
-fundQuotes[c] = res;
-} else if (!fundQuotes[c]){
-fundQuotes[c] = {code: c, name: '', pct: 0, gztime: '', fetchedAt: Date.now(), error: true};
-} else {
-fundQuotes[c].error = true;
-fundQuotes[c].fetchedAt = Date.now();
-}
-}
-saveFundQuotes();
-fundFetching = false;
-renderFundLive();
-}
-function fundSignedMoney(v){
-if (privacyOn) return '••••';
-var sign = v > 0.005 ? '+' : v < -0.005 ? '-' : '';
-return sign + money(Math.abs(v));
-}
-function fundSignedPct(p){
-if (privacyOn) return '••%';
-var sign = p > 0.0001 ? '+' : '';
-return sign + p.toFixed(2) + '%';
-}
-function fundDirClass(v){
-if (privacyOn) return '';
-return v > 0.0001 ? 'up' : v < -0.0001 ? 'down' : '';
-}
-function renderFundLive(){
-var card = document.getElementById('fund-live-card');
-var body = document.getElementById('fund-live-body');
-var note = document.getElementById('fund-live-note');
-var syncAllBtn = document.getElementById('fund-sync-all-btn');
-var refreshBtn = document.getElementById('fund-refresh-btn');
-if (!card || !body) return;
-var list = fundCodedAccounts();
-if (!list.length){
-card.style.display = 'none';
-return;
-}
-card.style.display = '';
-if (refreshBtn){
-refreshBtn.disabled = fundFetching;
-refreshBtn.textContent = fundFetching ? '刷新中…' : '刷新';
-}
-if (!fundAutoTried && !fundFetching){
-fundAutoTried = true;
-refreshFundQuotes(false);
-}
-var bal = currentBalances();
-var syncedMap = fundSyncedMap();
-var totalPrincipal = 0, totalPnl = 0, totalEst = 0;
-var latestTime = '', pendingSyncCount = 0;
-var rowsHtml = list.map(function(a){
-var b = bal[a.id] || 0;
-var q = fundQuotes[a.fundCode];
-var hasQ = q && !isNaN(q.pct) && q.gztime;
-var qDate = hasQ ? q.gztime.slice(0, 10) : '';
-var isSynced = !!(hasQ && syncedMap[a.id] && syncedMap[a.id].date === qDate);
-var pct = hasQ ? q.pct : 0;
-var pnl = (hasQ && !isSynced) ? Math.round(b * pct) / 100 : 0;
-var estVal = Math.round((b + pnl) * 100) / 100;
-totalPrincipal += b;
-totalPnl += pnl;
-totalEst += estVal;
-if (hasQ && q.gztime > latestTime) latestTime = q.gztime;
-if (hasQ && !isSynced && Math.abs(pnl) >= 0.01) pendingSyncCount++;
-var rightStatus = '';
-if (!hasQ){
-rightStatus = '<span class="muted" style="font-size:11.5px">' +
-(fundFetching ? '获取中…' : (q && q.error ? '估值暂不可用' : '待刷新')) + '</span>';
-} else if (isSynced){
-rightStatus = '<span class="fl-synced-tag">今日已同步</span>';
-} else if (Math.abs(pnl) >= 0.01){
-rightStatus = '<button class="btn btn-sm fl-sync" type="button" data-act="fund-sync" data-id="' + esc(a.id) + '">同步到账户</button>';
-} else {
-rightStatus = '<span class="muted" style="font-size:11px">无明显变动</span>';
-}
-var pctText = hasQ ? fundSignedPct(pct) : '—';
-var pnlText = hasQ ? (isSynced ? '已计入余额' : '估算 ' + fundSignedMoney(pnl)) : '—';
-var dirCls = hasQ && !isSynced ? fundDirClass(pct) : (hasQ ? fundDirClass(pct) : '');
-return '<div class="fl-row">' +
-'<div class="fl-row-main">' +
-'<div class="fl-name">' + esc(a.name) +
-'<span class="fl-code">' + esc(a.fundCode) + '</span>' +
-(q && q.name ? '<span class="muted" style="font-size:11.5px;font-weight:400">' + esc(q.name) + '</span>' : '') +
-'</div>' +
-'<div class="fl-sub">账户余额 ' + money(b) +
-(hasQ && !isSynced ? ' → 估算市值 ' + money(estVal) : '') +
-'</div>' +
-'</div>' +
-'<div class="fl-row-right">' +
-'<div class="fl-nums">' +
-'<div class="fl-pct ' + dirCls + '">' + pctText + '</div>' +
-'<div class="fl-pnl ' + (isSynced ? '' : dirCls) + '">' + pnlText + '</div>' +
-'</div>' +
-rightStatus +
-'</div>' +
-'</div>';
-}).join('');
-if (note){
-note.textContent = latestTime ? ('估值时间 ' + latestTime.slice(5)) : (fundFetching ? '正在拉取估值…' : '盘中估算仅供参考');
-}
-if (syncAllBtn){
-syncAllBtn.style.display = pendingSyncCount > 1 ? '' : 'none';
-}
-var totalPct = totalPrincipal > 0.005 ? (totalPnl / totalPrincipal * 100) : 0;
-var sumDirCls = fundDirClass(totalPnl);
-body.innerHTML =
-'<div class="fl-sum">' +
-'<div class="fl-sum-item"><div class="fl-sum-lab">基金账户总额</div><div class="fl-sum-val">' + money(totalPrincipal) + '</div></div>' +
-'<div class="fl-sum-item"><div class="fl-sum-lab">今日估算盈亏</div><div class="fl-sum-val ' + sumDirCls + '">' +
-fundSignedMoney(totalPnl) + (totalPrincipal > 0.005 ? ' <small style="font-size:11.5px;font-weight:600">(' + fundSignedPct(totalPct) + ')</small>' : '') +
-'</div></div>' +
-'<div class="fl-sum-item"><div class="fl-sum-lab">估算总市值</div><div class="fl-sum-val">' + money(totalEst) + '</div></div>' +
-'</div>' +
-'<div class="fl-list">' + rowsHtml + '</div>' +
-'<div class="fl-foot">盘中估值不自动修改账本流水；点击「同步到账户」后才会按估算市值生成一笔盈亏调整。</div>';
-}
-async function syncFundProfit(aid){
-var a = accountById(aid);
-if (!a || !a.fundCode) return;
-var q = fundQuotes[a.fundCode];
-if (!q || isNaN(q.pct) || !q.gztime){ alert('暂无可用估值，请先刷新'); return; }
-var qDate = q.gztime.slice(0, 10);
-var bal = currentBalances()[aid] || 0;
-var pnl = Math.round(bal * q.pct) / 100;
-var estVal = Math.round((bal + pnl) * 100) / 100;
-if (Math.abs(pnl) < 0.01){ alert('今日涨跌幅度过小，无需同步。'); return; }
-var msg = privacyOn
-? ('确认将「<b>' + esc(a.name) + '</b>」今日估算盈亏同步到账户余额？')
-: ('将「<b>' + esc(a.name) + '</b>」估算盈亏 <b>' + esc(fundSignedMoney(pnl)) + '</b>（' + esc(fundSignedPct(q.pct)) + '）同步到账户余额，更新为 <b>' + esc(money(estVal)) + '</b>？');
-openModal('同步基金估值', '<p style="margin:0;line-height:1.7">' + msg + '</p>', async function(){
-await api('/api/revalue', {method:'POST', body:{account_id: aid, date: today(), value: estVal}});
-markFundSynced(aid, qDate, q.pct);
-await reload();
-alert.success('已同步「' + a.name + '」最新估值到账户。');
-}, '确认同步');
-}
-async function syncAllFundProfits(){
-var list = fundCodedAccounts();
-var bal = currentBalances();
-var syncedMap = fundSyncedMap();
-var targets = [];
-list.forEach(function(a){
-var q = fundQuotes[a.fundCode];
-if (!q || isNaN(q.pct) || !q.gztime) return;
-var qDate = q.gztime.slice(0, 10);
-if (syncedMap[a.id] && syncedMap[a.id].date === qDate) return;
-var b = bal[a.id] || 0;
-var pnl = Math.round(b * q.pct) / 100;
-if (Math.abs(pnl) >= 0.01){
-targets.push({a: a, qDate: qDate, pct: q.pct, estVal: Math.round((b + pnl) * 100) / 100});
-}
-});
-if (!targets.length){ alert('没有待同步的基金账户。'); return; }
-openModal('全部同步基金估值',
-'<p style="margin:0;line-height:1.7">确认将 <b>' + targets.length + '</b> 个基金账户的今日估算盈亏全部同步到账户余额？</p>',
-async function(){
-for (var i = 0; i < targets.length; i++){
-var t = targets[i];
-await api('/api/revalue', {method:'POST', body:{account_id: t.a.id, date: today(), value: t.estVal}});
-markFundSynced(t.a.id, t.qDate, t.pct);
-}
-await reload();
-alert.success('已同步 ' + targets.length + ' 个基金账户估值。');
-}, '全部同步');
-}
 ;
+/* ================= 渲染：记账 ================= */
 function fillCatSelect(){
 var cats = txType === 'income' ? IN_CATS : EX_CATS;
 var sel = document.getElementById('tx-cat');
@@ -1779,6 +1535,7 @@ var cur = sel.value;
 sel.innerHTML = cats.map(function(c){ return '<option value="' + c + '">' + c + '</option>'; }).join('');
 if (cats.indexOf(cur) >= 0) sel.value = cur;
 }
+/* 账户下拉：按角色分组显示。allow 指定本次允许出现的角色 */
 function acctOptionsHtml(allow){
 var html = '';
 ROLE_ORDER.forEach(function(role){
@@ -1797,11 +1554,14 @@ function fillAccountSelects(){
 var acctEl = document.getElementById('tx-acct');
 var toEl = document.getElementById('tx-to');
 var isTransfer = (txType === 'transfer');
+/* 支出/收入排除 inLedger:false 的角色；转账全部角色可用 */
 var allow = isTransfer ? ROLE_ORDER : NON_TRANSFER_ROLES;
 var prev = acctEl.value, prevTo = toEl.value;
 acctEl.innerHTML = acctOptionsHtml(allow) || '<option value="">（先添加账户）</option>';
 toEl.innerHTML = acctOptionsHtml(ROLE_ORDER) || '<option value="">（先添加账户）</option>';
+/* 转入账户也要留住：下拉重建后不还原，转账时选好的目标会被悄悄打回第一个 */
 if (prevTo) toEl.value = prevTo;
+/* 默认账户：优先保留当前选择，其次沿用上次用的，最后取第一个「日常可用」账户 */
 var keep = '';
 if (prev && accountById(prev) && allow.indexOf(roleOf(accountById(prev))) >= 0) keep = prev;
 else if (lastAccountId && accountById(lastAccountId) && allow.indexOf(roleOf(accountById(lastAccountId))) >= 0) keep = lastAccountId;
@@ -1810,6 +1570,7 @@ if (!acctEl.value){
 var d = accountsByRole('daily')[0] || db.accounts[0];
 if (d) acctEl.value = d.id;
 }
+/* 转账：转入账户不能与转出相同 */
 if (isTransfer){
 for (var i=0;i<toEl.options.length;i++){
 if (toEl.options[i].value !== acctEl.value){ toEl.value = toEl.options[i].value; break; }
@@ -1817,6 +1578,7 @@ if (toEl.options[i].value !== acctEl.value){ toEl.value = toEl.options[i].value;
 }
 updateTxHint();
 }
+/* 实时预览：这笔记完，账户余额变成多少 */
 function updateTxHint(){
 var el = document.getElementById('tx-hint');
 if (!el) return;
@@ -1854,8 +1616,16 @@ document.getElementById('tx-submit').textContent = (t === 'transfer') ? '转账'
 if (t !== 'transfer') fillCatSelect();
 fillAccountSelects();
 }
+/* 明细分批渲染 + 筛选：一次最多上 LED_PAGE 条 DOM，点「显示更多」再追加一批。
+筛选是纯前端过滤（数据本来就在内存里），不改后端接口。
+切页签、记一笔不会把已展开的页数收回去；只有改筛选条件才回到第一批。 */
 var LED_PAGE = 50, ledShown = LED_PAGE, ledMonth = '';
+/* 日历视图：ledCalMonth 跟随顶部月份选择器；ledSelDate 只表示日历高亮的那天。
+点格子与点月份名都走弹窗（单日 / 整月），不把明细内联铺到日历下方；
+ledViewAll 为 true 时下方列表才平铺记录——现在只由筛选触发（命中可能跨天，
+要能一屏看全），不再有「整月铺开」的入口。 */
 var ledCalMonth = '', ledSelDate = '', ledCalInit = false, ledViewAll = false;
+/* 日历是否需要重画：只有数据、月份、选中日期变了才需要 */
 var ledCalDirty = true;
 function ledPad2(n){ return n < 10 ? '0' + n : String(n); }
 function ledEnsureSel(month){
@@ -1867,6 +1637,7 @@ ledShown += LED_PAGE;
 renderLedList();
 }
 function renderLedger(){
+/* 数据或月份变了，日历的净额与高亮都要重算一次 */
 ledCalDirty = true;
 ROLL_SLOTS.length = 0;
 renderFixed();
@@ -1882,6 +1653,7 @@ metricCard('本月收入', moneyShort(m.income), '工资、奖金等', null, rol
 metricCard('本月结余', moneyShort(m.balance), privacyOn ? '—' : (m.balance >= 0 ? '有结余' : '超支'),
 privacyOn ? '' : (m.balance >= 0 ? 'green' : 'red'), rollIndex(m.balance)) +
 metricCard('日均支出', moneyShort(m.expense / 30), '按 30 天估算', null, rollIndex(m.expense / 30));
+/* 支出构成 */
 var cats = Object.keys(m.byCat).sort(function(x,y){ return m.byCat[y] - m.byCat[x]; });
 if (cats.length){
 draw('c-led-cat', {
@@ -1903,6 +1675,7 @@ tooltip:{callbacks:{label:function(c){ return c.label + '：' + money(c.parsed);
 draw('c-led-cat', {type:'doughnut', data:{labels:['暂无支出'], datasets:[{data:[1], backgroundColor:[cssv('--fill-hover','#e5e7eb')], borderWidth:0}]},
 options:{responsive:true, maintainAspectRatio:false, cutout:'62%', plugins:{legend:{display:false}, tooltip:{enabled:false}}}});
 }
+/* 近 6 个月收支 */
 var months = lastMonths(6);
 var incs = months.map(function(mm){ return monthStats(mm).income; });
 var exps = months.map(function(mm){ return monthStats(mm).expense; });
@@ -1918,15 +1691,19 @@ datasets: [
 options: baseOpts({plugins:{legend:{display:true, position:'top', align:'end',
 labels:{boxWidth:8, boxHeight:8, font:{size:11}, color:cssv('--ink-soft','rgba(60,60,67,.7)')}}}})
 });
+/* 明细：先把筛选栏的下拉补齐，再渲染列表 */
 ledFillFilterSelects();
 renderLedList();
 }
+/* ================= 明细筛选（纯前端） ================= */
 function ledEl(id){ return document.getElementById(id); }
+/* 英文缩写：给日期分组头用，手工解析避免 new Date('YYYY-MM-DD') 按 UTC 算错一天 */
 function ledWeekday(iso){
 var p = String(iso || '').split('-');
 var d = new Date(+p[0], +p[1] - 1, +p[2]);
 return isNaN(d.getTime()) ? '' : '周' + '日一二三四五六'.charAt(d.getDay());
 }
+/* 这批结果是否跨了年份：跨了才在分组头显示 YYYY-MM-DD */
 function ledSpansYears(rows){
 var y = '';
 for (var i = 0; i < rows.length; i++){
@@ -1937,6 +1714,7 @@ else if (yy !== y) return true;
 }
 return false;
 }
+/* 类别下拉：支出 + 收入分类去重，末尾追加「转账」（转账没有分类） */
 function ledFillFilterSelects(){
 var cat = ledEl('led-cat'), acct = ledEl('led-acct');
 if (cat){
@@ -2001,6 +1779,9 @@ if (hay.indexOf(f.q) < 0) return false;
 }
 return true;
 }
+/* 单行 HTML。日期已由分组头给，行里不再重复一列日期，正文能多显示几个字。
+移除行尾易误触的「删」按钮：手动流水点整行进编辑弹窗（底部左侧提供删除 + 撤销）；
+自动派生的流水点整行弹出确认框以排除当天记录。 */
 function ledRowHtml(t, readOnly){
 var sign, catLabel;
 if (t.type === 'expense'){ sign = '−'; catLabel = t.category; }
@@ -2008,12 +1789,14 @@ else if (t.type === 'income'){ sign = '+'; catLabel = t.category; }
 else if (t.type === 'transfer'){
 sign = '';
 var from = accountById(t.accountId), to = accountById(t.toAccountId);
+/* 自动定投标「定投」，手动转账标「转账」，一眼能分开 */
 catLabel = (t.autoKind === AUTO_KIND.DCA ? '定投 ' : '转账 ') +
 (from ? from.name : '?') + ' → ' + (to ? to.name : '?');
 } else {
 sign = ''; catLabel = '余额调整';
 }
 var acc = accountById(t.accountId);
+/* 定投的备注固定是「每日定投」，标签已经写了，避免一行里重复两遍 */
 var showNote = t.note && !(t.autoKind === AUTO_KIND.DCA && t.note === '每日定投');
 var plain = catLabel + (acc && t.type !== 'transfer' ? ' · ' + acc.name : '') +
 (showNote ? ' · ' + t.note : '');
@@ -2037,6 +1820,12 @@ esc(plain) + '</span>' +
 (interactive ? '<span class="row-arr" aria-hidden="true">›</span>' : '') +
 '</div>';
 }
+/* ================= 明细日历 ================= */
+/* 日历只是视图层：点格子弹出当天全部明细，不在日历下方内联展开。
+配色与格内净额都取自「当天全部记录」的汇总（不受筛选影响），
+且只按汇总净额判定，绝不按单条记录的正负号上色。 */
+/* 日历格子里只显示金额本身，不带 +/−：红绿底色与文字颜色已经区分收多还是花多，
+符号在这里是重复噪音，还会把 9.5px 的小字挤窄。 */
 function ledCalAmt(v){
 if (privacyOn) return PRIVACY_MASK;
 var a = Math.abs(v);
@@ -2046,11 +1835,15 @@ return a.toFixed(2);
 function ledDateCn(iso){
 return (+String(iso).slice(5, 7)) + '月' + (+String(iso).slice(8, 10)) + '日';
 }
+/* 浮点累加会有 1e-15 级尾巴，用半分钱做阈值，避免 0 被判成红/绿 */
 var LED_EPS = 0.005;
 function ledNetOf(s){ return (s.income || 0) - (s.expense || 0); }
+/* out=支出>收入（净额负，绿）；in=收入>支出（净额正，红）；flat=相抵，沿用原样式 */
 function ledNetTone(net){
 return net < -LED_EPS ? 'out' : (net > LED_EPS ? 'in' : 'flat');
 }
+/* 当天全部记录汇总：真实流水 + 自动派生，不看筛选条件。
+转账是账户间挪钱、不改变净资产，只记笔数，不进收支净额。 */
 function ledDaySumAll(){
 var sum = {};
 allTx().forEach(function(t){
@@ -2079,6 +1872,7 @@ var iso = month + '-' + ledPad2(d);
 var s = dayAll[iso];
 var has = !!s;
 var net = has ? ledNetOf(s) : 0;
+/* 只看汇总净额：同日 -20 与 +15 合计 -5 → 绿；-20 与 +100 合计 +80 → 红 */
 var tone = has ? ledNetTone(net) : 'flat';
 var future = iso > t0;
 var cls = 'led-cal-cell';
@@ -2089,6 +1883,7 @@ if (future) cls += ' is-future';
 if (iso === ledSelDate) cls += ' is-sel';
 var vCls = tone === 'in' ? ' pos' : (tone === 'out' ? ' neg' : '');
 var v = (has && !future) ? ledCalAmt(net) : '';
+/* 视觉上不写符号，但读屏仍要能听出是收还是支 */
 var ariaNet = !has || future ? '0.00'
 : (privacyOn ? '金额已隐藏' : ((net >= 0 ? '+' : '−') + Math.abs(net).toFixed(2)));
 html += '<button type="button" class="' + cls + '" data-act="led-day" data-date="' + iso +
@@ -2099,11 +1894,16 @@ html += '<button type="button" class="' + cls + '" data-act="led-day" data-date=
 }
 grid.innerHTML = html;
 }
+/* 日历只在「数据 / 月份 / 选中日期」变化时才重画。
+筛选、翻页、改条件都不改变日历内容（配色取当天全部记录，不看筛选），
+逐字输入时反复全量汇总 + 重建整个日历 DOM 是纯浪费，还会让输入发涩。 */
 function ledDrawCalendar(month){
 if (!ledCalDirty) return;
 renderLedCalendar(month, ledDaySumAll());
 ledCalDirty = false;
 }
+/* 单日弹窗内容：该日全部记录 + 支出/收入/合计。抽成纯函数，
+编辑/删除后可以不重开弹窗、就地换掉内容（保留撤销提示）。 */
 function ledDayBody(iso){
 var list = ledDayRows(iso);
 var s = ledDaySumAll()[iso] || {expense: 0, income: 0, transfer: 0};
@@ -2130,11 +1930,14 @@ title: ledDateCn(iso) + ' ' + ledWeekday(iso) + ' · 当天收支',
 body: body
 };
 }
+/* 当前打开的是不是单日弹窗、是哪一天。标记挂在遮罩上，openModal/closeModal 会自动清。 */
 function ledDayIsoOf(){
 var mask = document.getElementById('modal-mask');
 if (!mask || !mask.classList.contains('show')) return '';
 return mask.dataset.day || '';
 }
+/* 当前打开的是哪种明细弹窗：day=单日、month=整月。标记挂在遮罩上，
+openModal/closeModal 会一起清掉，避免关掉后还残留旧口径。 */
 function ledMonthOf(){
 var mask = document.getElementById('modal-mask');
 if (!mask || !mask.classList.contains('show')) return '';
@@ -2147,6 +1950,8 @@ var m = ledMonthOf();
 if (m) return {kind: 'month', key: m};
 return null;
 }
+/* 数据变更后只换弹窗内容：不调 openModal，撤销 toast 不会被 hideUndo 清掉，
+弹窗也不会闪一下。由 reload() 在每次数据刷新后调用。 */
 function ledRefreshPopup(){
 var iso = ledDayIsoOf();
 if (iso){
@@ -2163,10 +1968,13 @@ document.getElementById('modal-body').innerHTML = y.body;
 }
 function ledOpenDay(iso){
 var x = ledDayBody(iso);
+/* 与洞察卡弹窗同一套用法：主按钮显示「关闭」，点一下即关闭 */
 openModal(x.title, x.body, function(){ return true; }, '关闭', true);
 var mask = document.getElementById('modal-mask');
 if (mask) mask.dataset.day = iso;
 }
+/* 整月弹窗：和单日弹窗同一套交互（点记录可编辑、点「删」删除）。
+日历上的月份名与「本月明细」按钮都走这里 —— 整月流水不再铺到日历下方。 */
 function ledMonthRows(month){
 return allTx().filter(function(t){ return String(t.date).slice(0, 7) === month; })
 .sort(function(x, y){ return x.date < y.date ? 1 : (x.date > y.date ? -1 : 0); });
@@ -2215,6 +2023,8 @@ openModal(x.title, x.body, function(){ return true; }, '关闭', true);
 var mask = document.getElementById('modal-mask');
 if (mask) mask.dataset.month = m;
 }
+/* 弹窗内点行编辑：编辑弹窗会覆盖当前明细弹窗，保存/取消/Esc/点遮罩后回到原来那一层。
+返回动作必须在 openModal 之后设置（openModal 会清掉它）。 */
 function ledPopupEdit(id){
 var ctx = ledPopupCtx();
 if (!ctx) return;
@@ -2227,6 +2037,7 @@ else ledOpenMonth(ctx.key);
 };
 }
 function ledDayEdit(id){ ledPopupEdit(id); }
+/* 列表独立渲染：改筛选条件或切换日期时只重画列表与日历，不重建指标卡和两张图表 */
 function renderLedList(){
 var monthEl = ledEl('led-month');
 var month = (monthEl && monthEl.value) || thisMonth();
@@ -2234,15 +2045,22 @@ var f = ledReadFilters();
 var rows = db.transactions.concat(db.autoTx)
 .filter(function(t){ return ledMatch(t, f, month); })
 .sort(function(x, y){ return x.date < y.date ? 1 : (x.date > y.date ? -1 : 0); });
+/* 当天合计：只算收入/支出；转账是账户间挪钱，不进合计 */
 var daySum = {};
 rows.forEach(function(t){
 var d = daySum[t.date] || (daySum[t.date] = {expense: 0, income: 0});
 if (t.type === 'expense') d.expense += t.amount;
 else if (t.type === 'income') d.income += t.amount;
 });
+/* 日历配色与单日弹窗都不看筛选；分组头的当日收支仍按筛选命中显示，保持台账口径。
+只画必须的那些次：筛选命中变化时日历内容一个字都不会变。 */
 ledDrawCalendar(ledCalMonth || month);
+/* 点日期、点月份都只弹窗，不在日历下方铺明细。
+只有筛选命中（ledViewAll）才在下方平铺记录（分页 + 按日分组）。 */
 var viewRows = ledViewAll ? rows : [];
 var shown = viewRows.slice(0, ledShown);
+/* 结果跨年时才给日期补上年份：两年前的 11-10 和今年的不能长得一样；
+单月/单年视图继续用短格式，不给眼睛加噪音。 */
 var withYear = ledSpansYears(viewRows);
 var html = '', lastDate = '';
 shown.forEach(function(t){
@@ -2275,12 +2093,14 @@ box.innerHTML = (shown.length ? html : '<div class="empty">' + emptyTxt + '</div
 (viewRows.length - ledShown) + ' 条）</button></div>'
 : '');
 }
+/* 当前查看范围：默认引导看弹窗，筛选平铺结果则标明范围 */
 var dt = ledEl('led-day-title');
 if (dt){
 dt.innerHTML = ledViewAll
 ? '<strong>全月明细</strong><span>按日期分组 · 共 ' + viewRows.length + ' 笔</span>'
 : '<strong>按日查看</strong><span>点日期看当天，点月份看整月</span>';
 }
+/* 命中摘要：让人明确知道现在看到的是筛选后的结果、还是全部 */
 var hit = ledEl('led-hit');
 if (hit){
 var exp = 0, inc = 0, tr = 0;
@@ -2300,14 +2120,20 @@ hit.textContent = line;
 var lab = ledEl('led-month-label');
 if (lab) lab.textContent = f.scope === 'all' ? '全部时间' : month;
 }
+/* 筛选条件变化：重置到第一批并重画列表。
+关键词一旦有值就自动切「全部时间」——不然「我记得是夏天那会儿」根本搜不到。 */
 function ledOnFilter(ev){
 var scope = ledEl('led-scope'), q = ledEl('led-q');
 if (ev && ev.target && ev.target.id === 'led-q' && scope && q &&
 String(q.value || '').trim() && scope.value !== 'all'){
 scope.value = 'all';
 }
+/* 筛选命中往往跨天，自动平铺命中结果（筛选是唯一还会把记录铺在日历下方的地方） */
 ledShowAll();
 }
+/* 筛选调度：文本框逐字输入加 160ms 防抖（每敲一个键都全量过滤 + 重排列表会发涩），
+下拉等离散选择仍即点即生效。清空筛选要取消待执行的回调，
+否则它会在清空之后又把「按日查看」切成全月。 */
 var ledFilterTimer = 0;
 function ledCancelFilter(){
 if (ledFilterTimer){ clearTimeout(ledFilterTimer); ledFilterTimer = 0; }
@@ -2322,33 +2148,39 @@ ledOnFilter(ev);
 }
 function ledClearFilters(){
 ledCancelFilter();
-ledCalDirty = true;
+ledCalDirty = true; /* 选中日期要回到今天，日历高亮得跟着变 */
 ['led-q', 'led-min', 'led-max', 'led-cat', 'led-acct'].forEach(function(id){
 var el = ledEl(id);
 if (el) el.value = '';
 });
 var scope = ledEl('led-scope');
 if (scope) scope.value = 'month';
+/* 清空筛选回到「按日查看」：既不平铺每一天的记录，也不在下方内联展开当天 */
 ledSelDate = today();
 ledViewAll = false;
 ledEnsureSel(ledCalMonth || thisMonth());
 ledShown = LED_PAGE;
 renderLedList();
 }
+/* ================= 日历交互 ================= */
 function ledSelectDate(iso){
 if (!iso) return;
 ledSelDate = iso;
+/* 只重画日历高亮，下方列表一概不动：弹窗关闭后页面自然就是原样 */
 ledCalDirty = true;
 ledDrawCalendar(ledCalMonth || thisMonth());
 ledOpenDay(iso);
 }
+/* 平铺命中记录（筛选专用）。整月明细不走这里，改由 ledOpenMonth() 弹窗。
+取消选中态才需要重画日历高亮；本来就没选中时筛选不动日历（降噪也降开销）。 */
 function ledShowAll(){
-if (ledSelDate) ledCalDirty = true;
+if (ledSelDate) ledCalDirty = true; /* 要去掉那格 is-sel */
 ledSelDate = '';
 ledViewAll = true;
 ledShown = LED_PAGE;
 renderLedList();
 }
+/* 切月同步顶部月份选择器，指标卡与两张图表一起跟着变 */
 function ledShiftMonth(delta){
 var base = ledCalMonth || thisMonth();
 var y = +base.slice(0, 4), m = +base.slice(5, 7) - 1 + delta;
@@ -2366,9 +2198,12 @@ ledViewAll = false;
 renderLedger();
 }
 ;
+/* ============ 自定义周期花销：发薪日不固定，按任意起止区间统计 ============ */
 var CP_DAY_KEY = 'jizhang.cp.day';
 var cpDayMem = 1;
 var CP_LAST = null;
+/* 当前区间的锚点日。短月会把 31 号压到 30/28 号，若每次都拿「当前输入的日」翻月，
+1/31 → 2/28 → 3/28 会越翻越偏；记住锚点日后翻回长月能回到 31 号。 */
 var CP_ANCHOR = 0;
 function cpGetDay(){
 try {
@@ -2381,6 +2216,7 @@ function cpSetDay(v){
 cpDayMem = v;
 try { localStorage.setItem(CP_DAY_KEY, String(v)); } catch(e){}
 }
+/* 短月没有 31 号时自动落到当月最后一天，避免跨月区间算错 */
 function cpAnchor(y, m, day){
 while (m < 0){ m += 12; y -= 1; }
 while (m > 11){ m -= 12; y += 1; }
@@ -2390,6 +2226,7 @@ function cpISO(d){
 return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') +
 '-' + String(d.getDate()).padStart(2,'0');
 }
+/* 初始化定位到含今天的「发薪日 → 下月发薪日」；页面上的上期/下期走 cpShift 相对平移 */
 function cpCycle(day, offset){
 var d = new Date();
 var k = (d.getDate() >= day ? 0 : -1) + (offset || 0);
@@ -2405,6 +2242,7 @@ document.getElementById('cp-from').value = c.from;
 document.getElementById('cp-to').value = c.to;
 cpRender();
 }
+/* 相对当前显示的区间前后平移一个周期；按月份移动，保证「12 号」边界不随天数漂移 */
 function cpShift(delta){
 var fi = document.getElementById('cp-from'), ti = document.getElementById('cp-to');
 if (!fi || !ti || !fi.value || !ti.value) return;
@@ -2460,6 +2298,7 @@ cmp = '较上期 ' + (r >= 0 ? '+' : '−') + Math.abs(r).toFixed(1) + '%';
 CP_LAST = {from:from, to:to, span:span, effSpan:effSpan, clamped:clamped, stats:s, cmp:cmp};
 scope.textContent = from.slice(5) + ' ~ ' + to.slice(5) + ' · ' + span + ' 天' +
 (clamped ? ' · 截至今天' : '');
+/* 页签隐藏时 Chart.js 拿到 0 宽高，只在可见时画图；切到分析页会再调一次 */
 var tab = document.getElementById('tab-analysis');
 if (tab && tab.classList.contains('show')) cpDrawChart(s);
 }
@@ -2477,6 +2316,7 @@ return;
 }
 if (canvas) canvas.style.display = '';
 if (empty) empty.style.display = 'none';
+/* 分类少时容器不再硬撑 200px：一条数据孤零零飘在空白里很难看 */
 if (box) box.style.height = Math.min(420, Math.max(132, cats.length * 40 + 64)) + 'px';
 var opts = baseOpts({indexAxis:'y'});
 opts.interaction = {mode:'nearest', intersect:true};
@@ -2486,6 +2326,8 @@ opts.onClick = function(evt, els){
 if (els && els.length && cats[els[0].index]) cpOpenDetail(cats[els[0].index].cat);
 else cpOpenDetail(null);
 };
+/* 支出条不再用满饱和的实心红：横向渐隐 + 全圆角，面积大也不刺眼。
+分类只有一个时它就是一条长条，柔和度比饱和度重要。 */
 draw('cp-chart', {
 type:'bar',
 data:{labels:cats.map(function(c){ return c.cat; }),
@@ -2502,6 +2344,7 @@ borderRadius:6, borderSkipped:false, maxBarThickness:18}]},
 options: opts
 });
 }
+/* 点击图表 / 「详细数据」后展开：指标、分类构成、流水明细 */
 function cpOpenDetail(cat){
 if (!CP_LAST) cpRender();
 var L = CP_LAST;
@@ -2558,6 +2401,7 @@ for (var i = 1; i <= 31; i++) opts += '<option value="' + i + '">' + i + ' 号</
 sel.innerHTML = opts;
 sel.value = String(cpGetDay());
 sel.addEventListener('change', function(){ cpSetDay(+sel.value); cpPreset(0); });
+/* 手填起止日后，把起点/终点的「日」当作新锚点，翻月时按它对齐 */
 document.getElementById('cp-from').addEventListener('change', function(){
 CP_ANCHOR = +this.value.slice(8,10) || CP_ANCHOR;
 cpRender();
@@ -2568,6 +2412,7 @@ cpRender();
 });
 cpPreset(0);
 }
+/* ================= 渲染：分析 ================= */
 function renderAnalysis(){
 var period = +(document.getElementById('ana-period').value || 12);
 var series = buildSeries();
@@ -2594,6 +2439,8 @@ options: Object.assign(baseOpts(), {scales:{x:{display:false}, y:{display:false}
 plugins:{legend:{display:false}, tooltip:{enabled:false},
 title:{display:true, text:'所选区间内还没有足够的数据点', color:cssv('--ink-faint','rgba(60,60,67,.45)'), font:{size:12, weight:'400'}}}})});
 }
+/* 近 30 天每日支出：与洞察区「近 30 天支出」同口径（含自动支出、排除报销与未来），
+并支持点击某天手动排除大额/分期支出，避免拉高日均。 */
 var DAILY_EXCL_KEY = 'jz_ana_daily_excl';
 function getDailyExcl(){
 try { return JSON.parse(localStorage.getItem(DAILY_EXCL_KEY) || '{}') || {}; }
@@ -2696,6 +2543,7 @@ var months = lastMonths(6);
 var incs = months.map(function(mm){ return monthStats(mm).income; });
 var exps = months.map(function(mm){ return monthStats(mm).expense; });
 var bal = months.map(function(mm){ return monthStats(mm).balance; });
+/* 渐变填充用的线条下方色块：顶部有色、底部透明，比实心柱轻很多 */
 function areaGrad(rgb){
 return function(ctx){
 var chart = ctx.chart, area = chart.chartArea, c = chart.ctx;
@@ -2743,6 +2591,10 @@ if (typeof renderHeatmap === 'function') renderHeatmap();
 if (typeof renderAchievements === 'function') renderAchievements();
 if (typeof renderWishlist === 'function') renderWishlist();
 }
+/* ================= 渲染：数据 ================= */
+/* 数据规模：只算会落到 SQLite 里的部分。逐日派生的 autoTx 不入库，
+把它算进来既不符合「本机数据库大小」这行文案，又会随使用年限线性变大。
+按 db 引用缓存一次，而且只有切到「数据」页时才会用到。 */
 function dataSize(){
 var c = cache();
 if (c.size == null){
@@ -2755,12 +2607,14 @@ dca: db.dca, fixed: db.fixed, skips: db.skips
 }
 return c.size;
 }
+/* ================= 版本更新 =================
+版本号由 build_mobile.py 从 mobile/sw.js 的 CACHE 解析后写进
+<meta name="app-version">，桌面版读源码里的同一个值。
+CHANGELOG 第一条的 v 必须等于当前版本（release.py 会校验），
+所以「版本号」和「这次改了什么」永远不会对不上；只写用户看得懂的改动。 */
 var CHANGELOG = [
-{v:'115', date:'2026-12-01', items:[
-'「银行理财」账户同样支持选填 6 位基金代码，并纳入概览页实时估值与一键同步'
-]},
-{v:'114', date:'2026-12-01', items:[
-'新增基金实时估值面板：基金账户支持选填 6 位基金代码，概览页自动拉取盘中估值涨跌与估算市值，支持手动刷新及一键将今日估算盈亏同步到账户余额'
+{v:'116', date:'2026-12-01', items:[
+'回退至 v113 功能状态：移除基金实时估值面板与代码字段（公开盘中估值接口已停服）'
 ]},
 {v:'113', date:'2026-11-30', items:[
 '修复心愿单编辑弹窗中无法删除心愿的问题，新增明确的「删除心愿」按钮'
@@ -2994,6 +2848,8 @@ return '<div class="ver-item"><div class="ver-head"><b>v' + esc(String(it.v)) + 
 '<span>' + esc(it.date) + '</span></div><ul>' +
 it.items.map(function(t){ return '<li>' + esc(t) + '</li>'; }).join('') + '</ul></div>';
 }
+/* 只展示最近两条：版本说明是「这次更新了什么」，不是更新日志归档，
+全部铺开会把数据页压得很长。完整记录留在 CHANGELOG 里备查。 */
 function renderChangelog(){
 var box = document.getElementById('ver-log');
 if (!box) return;
@@ -3002,6 +2858,10 @@ var badge = document.getElementById('ver-badge');
 if (badge) badge.textContent = cur ? 'v' + cur : '本地版';
 box.innerHTML = CHANGELOG.slice(0, 2).map(verItemHtml).join('');
 }
+/* 手动触发一次更新并直接切到新版本。
+旧版注册的 SW 会把 sw.js 按 HTTP 缓存压最多十分钟，update() 可能根本看不到新版，
+所以先直接向服务器要一份首页、读它声明的版本号：这一步绕开 SW 缓存，
+能明确区分「服务器上确实有新版」和「这台设备的缓存还没过期」。 */
 var _updControllerHandler = null;
 function checkUpdate(){
 var btn = document.getElementById('check-update-btn');
@@ -3017,6 +2877,9 @@ function restore(){
 if (reloading) return;
 if (btn){ btn.disabled = false; btn.textContent = '检查更新'; }
 }
+/* 新 SW 接管的那一刻刷新：这是「真的换版本了」的唯一可靠信号。
+每次点击先摘掉上一次的监听器，避免「已是最新」反复点击后累积多个 handler，
+真正换代时触发多次 reload 与状态写入。 */
 if (_updControllerHandler){
 navigator.serviceWorker.removeEventListener('controllerchange', _updControllerHandler);
 _updControllerHandler = null;
@@ -3025,6 +2888,8 @@ _updControllerHandler = function(){
 if (reloading) return;
 reloading = true;
 if (btn) btn.textContent = '正在更新…';
+/* 记下当前页签与滚动位置，刷新后原样还原；先淡出 160ms，
+避免旧页面「啪」地变成白屏再跳出新内容。 */
 try {
 sessionStorage.setItem('jzUpd', JSON.stringify({tab: activeTab, y: window.scrollY}));
 } catch(e){}
@@ -4011,32 +3876,12 @@ await reload();
 alert.success('规则已删除。');
 } catch(e){ alert.error(e.message || '删除失败'); }
 }
-function isFundCodedType(typ){
-return typ === 'fund' || typ === 'bankwealth';
-}
-function bindFundCodeField(selId, wrapId){
-var sel = document.getElementById(selId);
-var wrap = document.getElementById(wrapId);
-if (!sel || !wrap) return;
-var sync = function(){ wrap.style.display = isFundCodedType(sel.value) ? '' : 'none'; };
-sel.addEventListener('change', sync);
-sync();
-}
-function readFundCodeInput(inputId, typ){
-if (!isFundCodedType(typ)) return '';
-var el = document.getElementById(inputId);
-var v = el ? el.value.trim() : '';
-if (v && !/^\d{6}$/.test(v)){ alert('基金代码需为 6 位数字，或留空'); return null; }
-return v;
-}
 function openAccountModal(){
 openModal('添加账户',
 '<div class="field"><label>账户名称</label>' +
 '<input id="ac-name" placeholder="如：招行工资卡 / 华泰证券 / 房贷"></div>' +
 '<div class="field"><label>类型</label>' +
 '<select id="ac-type">' + typeOptions('deposit') + '</select></div>' +
-'<div class="field" id="ac-fund-wrap" style="display:none"><label>基金代码 (选填 · 6 位数字)</label>' +
-'<input id="ac-fund-code" maxlength="6" inputmode="numeric" placeholder="如：110011 · 填后概览页可看实时估值"></div>' +
 '<div class="field"><label>当前余额 (¥)</label>' +
 '<input type="number" id="ac-balance" step="0.01" inputmode="decimal" value="0" placeholder="0.00">' +
 '<span class="muted small">填今天的真实余额，作为建账起点。负债填正数（欠多少）。日常类的账户会作为记账时的默认扣款来源。</span></div>' +
@@ -4048,19 +3893,15 @@ var name = document.getElementById('ac-name').value.trim();
 if (!name){ alert('请填写账户名称'); return false; }
 var balance = +document.getElementById('ac-balance').value || 0;
 var typ = document.getElementById('ac-type').value;
-var fc = readFundCodeInput('ac-fund-code', typ);
-if (fc === null) return false;
 await api('/api/accounts', {method:'POST', body:{
 name: name,
 type: typ,
-fundCode: fc,
 initial_balance: balance,
 initial_date: document.getElementById('ac-date').value,
 note: document.getElementById('ac-note').value.trim()
 }});
 await reload();
 });
-bindFundCodeField('ac-type', 'ac-fund-wrap');
 }
 function openEditAccountModal(aid){
 var a = accountById(aid); if (!a) return;
@@ -4069,8 +3910,6 @@ openModal('编辑账户 · ' + a.name,
 '<input id="ed-name" value="' + esc(a.name) + '"></div>' +
 '<div class="field"><label>类型</label>' +
 '<select id="ed-type">' + typeOptions(a.type) + '</select></div>' +
-'<div class="field" id="ed-fund-wrap" style="display:none"><label>基金代码 (选填 · 6 位数字)</label>' +
-'<input id="ed-fund-code" maxlength="6" inputmode="numeric" value="' + esc(a.fundCode || '') + '" placeholder="如：110011 · 填后概览页可看实时估值"></div>' +
 '<div class="field"><label>建账余额 (¥)</label>' +
 '<input type="number" id="ed-balance" step="0.01" inputmode="decimal" value="' +
 (privacyOn ? '' : a.initial_balance) + '"' +
@@ -4085,11 +3924,9 @@ async function(){
 var name = document.getElementById('ed-name').value.trim();
 if (!name){ alert('请填写账户名称'); return false; }
 var typ = document.getElementById('ed-type').value;
-var fc = readFundCodeInput('ed-fund-code', typ);
-if (fc === null) return false;
 var rawBal = String(document.getElementById('ed-balance').value).trim();
 var payload = {
-name: name, type: typ, fundCode: fc,
+name: name, type: typ,
 initial_date: document.getElementById('ed-date').value,
 note: document.getElementById('ed-note').value.trim()
 };
@@ -4103,7 +3940,6 @@ alert.error(e.message || '保存失败');
 return false;
 }
 });
-bindFundCodeField('ed-type', 'ed-fund-wrap');
 }
 function openRevalueModal(aid){
 var a = accountById(aid); if (!a) return;
@@ -4408,7 +4244,6 @@ var base = new Date(now.getFullYear(), now.getMonth() - offsetMonths, 1);
 var lastDay = new Date(base.getFullYear(), base.getMonth() + 1, 0).getDate();
 var dd = Math.min(day, lastDay);
 if (offsetMonths === 0){
-/* 本月按比例压缩到今天之前，避免出现未来日期的记录 */
 dd = Math.max(1, Math.min(dd, Math.round(day / lastDay * now.getDate())));
 }
 return base.getFullYear() + '-' + pad(base.getMonth() + 1) + '-' + pad(dd);
@@ -4447,10 +4282,6 @@ alert('载入失败：' + e.message);
 }
 }
 ;
-/* ================= 启动 ================= */
-/* 统一的事件委托：带 data-act 的元素由这里分发。
-列表里的记录 id 来自用户数据（可能是导入的备份），只作为 data-id 属性输出并经 esc() 转义，
-不再拼进内联 onclick 的 JS 字符串——否则 id 里一个引号就能执行任意脚本。 */
 var ACTIONS = {
 'acct-sheet': openAccountSheet,
 'acct-edit': openEditAccountModal,
@@ -4473,24 +4304,17 @@ return delAutoTx(id, el ? el.getAttribute('data-date') : '');
 'led-month': function(){ ledOpenMonth(); },
 'led-today': ledGoToday,
 'led-cal-prev': function(){ ledShiftMonth(-1); },
-'led-cal-next': function(){ ledShiftMonth(1); },
-'fund-refresh': function(){ if (typeof refreshFundQuotes === 'function') refreshFundQuotes(true); },
-'fund-sync': function(id){ if (typeof syncFundProfit === 'function') return syncFundProfit(id); },
-'fund-sync-all': function(){ if (typeof syncAllFundProfits === 'function') return syncAllFundProfits(); }
+'led-cal-next': function(){ ledShiftMonth(1); }
 };
 function runAction(el){
 var act = el.getAttribute('data-act');
 var fn = ACTIONS[act];
 if (!fn) return;
 var id = el.getAttribute('data-id');
-/* 明细弹窗（单日 / 整月）里点某条记录：编辑弹窗会覆盖它，
-交给 ledPopupEdit 记住原来那一层，保存或取消后自动回去。 */
 if (act === 'tx-edit' && typeof ledPopupCtx === 'function' && ledPopupCtx()){
 ledPopupEdit(id);
 return;
 }
-/* 内联 onclick 已移除，这里补上 Promise 返回值的错误出口。
-第二个参数传元素本身：删除单笔自动支出要同时拿到 ruleId 和日期。 */
 var r = fn(id, el);
 if (r && r.catch) r.catch(function(e){ alert.error((e && e.message) || '操作失败'); });
 }
@@ -4498,8 +4322,6 @@ document.addEventListener('click', function(e){
 var el = e.target.closest('[data-act]');
 if (el) runAction(el);
 });
-/* 明细行是 div[role=button]，键盘 Enter/Space 需要显式响应；
-button 元素自身已产生 click，跳过以免重复触发 */
 document.addEventListener('keydown', function(e){
 if (e.key !== 'Enter' && e.key !== ' ') return;
 var el = e.target.closest('[data-act]');
@@ -4520,7 +4342,6 @@ s.classList.toggle('show', s.id === 'tab-' + activeTab);
 stopSalary();
 renderCurrent();
 });
-/* 算薪设置：字段变更即保存并重绘。表单值只写回 value / textContent，不拼进 HTML。 */
 document.addEventListener('change', function(e){
 var id = (e.target && e.target.id) || '';
 if (!/^sal-(monthly|days|days-mode|start|end|lunch-start|lunch-min|today)$/.test(id)) return;
@@ -4538,9 +4359,6 @@ document.getElementById('tx-amount').addEventListener('input', updateTxHint);
 document.getElementById('tx-acct').addEventListener('change', updateTxHint);
 document.getElementById('tx-to').addEventListener('change', updateTxHint);
 document.getElementById('led-month').addEventListener('change', renderLedger);
-/* 明细筛选：输入/切换即过滤（纯前端，不请求后端）。
-用 input + change 双保险：文本框走 input，下拉框在部分浏览器只发 change。
-文本框逐字输入交给视图层做 160ms 防抖；下拉、金额区间等离散选择保持即点即生效。 */
 ['input', 'change'].forEach(function(type){
 document.addEventListener(type, function(e){
 var t = e.target;
@@ -4553,7 +4371,6 @@ cpInit();
 (async function boot(){
 var errBox = document.getElementById('boot-error');
 buildNav();
-/* 注册表与页面 section 必须一一对应，漏加 section 时立刻在控制台提示 */
 TABS.forEach(function(t){
 if (!document.getElementById('tab-' + t.id)){
 console.warn('缺少页签容器：section#tab-' + t.id);
@@ -4568,7 +4385,6 @@ if (typeof Chart !== 'undefined'){
 Chart.defaults.font.family = '-apple-system,BlinkMacSystemFont,"SF Pro Text","SF Pro Display","Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif';
 Chart.defaults.font.size = 11;
 }
-/* 主题要在首次渲染前定下来：图表颜色是从当前主题的 CSS 变量里读的 */
 applyTheme(currentTheme(), false);
 if (location.protocol === 'file:'){
 hideSplash();
