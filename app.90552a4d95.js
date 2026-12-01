@@ -1202,19 +1202,30 @@ try {
 return localStorage.getItem(OV_CYCLE_KEY) === 'payday' ? 'payday' : 'calendar';
 } catch(e){ return 'calendar'; }
 }
+var _ovCycleTimer = 0;
 function ovSetCycleMode(mode){
 var m = mode === 'payday' ? 'payday' : 'calendar';
 var changed = ovGetCycleMode() !== m;
 try { localStorage.setItem(OV_CYCLE_KEY, m); } catch(e){}
-renderOverview();
-if (changed){
+if (!changed){ renderOverview(); return; }
+if (_ovCycleTimer){ clearTimeout(_ovCycleTimer); _ovCycleTimer = 0; }
+var calBtn = document.getElementById('ov-mode-cal');
+var payBtn = document.getElementById('ov-mode-pay');
+var seg = calBtn && calBtn.parentElement;
+if (seg) seg.classList.toggle('payday', m === 'payday');
+if (calBtn) calBtn.className = m === 'payday' ? '' : 'on';
+if (payBtn) payBtn.className = m === 'payday' ? 'on' : '';
 var hero = document.getElementById('ov-hero');
-if (hero){
+if (!hero){ renderOverview(); return; }
 hero.classList.remove('ov-cycle-anim');
+hero.classList.add('ov-cycle-out');
+_ovCycleTimer = setTimeout(function(){
+_ovCycleTimer = 0;
+renderOverview();
+hero.classList.remove('ov-cycle-out');
 void hero.offsetWidth;
 hero.classList.add('ov-cycle-anim');
-}
-}
+}, 130);
 }
 function ovGetPayday(){
 if (typeof cpGetDay === 'function') return cpGetDay();
@@ -1295,6 +1306,7 @@ var series = buildSeries();
 var calBtn = document.getElementById('ov-mode-cal');
 var payBtn = document.getElementById('ov-mode-pay');
 var pdBtn = document.getElementById('ov-payday-btn');
+if (calBtn && calBtn.parentElement) calBtn.parentElement.classList.toggle('payday', isPayday);
 if (calBtn) calBtn.className = isPayday ? '' : 'on';
 if (payBtn) payBtn.className = isPayday ? 'on' : '';
 if (pdBtn){
@@ -2724,6 +2736,9 @@ return c.size;
 CHANGELOG 第一条的 v 必须等于当前版本（release.py 会校验），
 所以「版本号」和「这次改了什么」永远不会对不上；只写用户看得懂的改动。 */
 var CHANGELOG = [
+{v:'120', date:'2026-12-01', items:[
+'增强「自然月 / 发薪周期」切换动效：新增胶囊滑块平移动画与两段式淡出淡入过渡'
+]},
 {v:'119', date:'2026-12-01', items:[
 '优化总览「自然月 / 发薪周期」切换时的过渡动画，避免数值与卡片内容生硬跳变'
 ]},
