@@ -1549,7 +1549,7 @@ try { localStorage.setItem(FUND_QUOTE_KEY, JSON.stringify(fundQuotes)); } catch(
 }
 function fundCodedAccounts(){
 return db.accounts.filter(function(a){
-return a.type === 'fund' && /^\d{6}$/.test(a.fundCode || '');
+return (a.type === 'fund' || a.type === 'bankwealth') && /^\d{6}$/.test(a.fundCode || '');
 });
 }
 function fetchSingleFundJsonp(code){
@@ -2756,6 +2756,9 @@ dca: db.dca, fixed: db.fixed, skips: db.skips
 return c.size;
 }
 var CHANGELOG = [
+{v:'115', date:'2026-12-01', items:[
+'「银行理财」账户同样支持选填 6 位基金代码，并纳入概览页实时估值与一键同步'
+]},
 {v:'114', date:'2026-12-01', items:[
 '新增基金实时估值面板：基金账户支持选填 6 位基金代码，概览页自动拉取盘中估值涨跌与估算市值，支持手动刷新及一键将今日估算盈亏同步到账户余额'
 ]},
@@ -4008,16 +4011,19 @@ await reload();
 alert.success('规则已删除。');
 } catch(e){ alert.error(e.message || '删除失败'); }
 }
+function isFundCodedType(typ){
+return typ === 'fund' || typ === 'bankwealth';
+}
 function bindFundCodeField(selId, wrapId){
 var sel = document.getElementById(selId);
 var wrap = document.getElementById(wrapId);
 if (!sel || !wrap) return;
-var sync = function(){ wrap.style.display = sel.value === 'fund' ? '' : 'none'; };
+var sync = function(){ wrap.style.display = isFundCodedType(sel.value) ? '' : 'none'; };
 sel.addEventListener('change', sync);
 sync();
 }
 function readFundCodeInput(inputId, typ){
-if (typ !== 'fund') return '';
+if (!isFundCodedType(typ)) return '';
 var el = document.getElementById(inputId);
 var v = el ? el.value.trim() : '';
 if (v && !/^\d{6}$/.test(v)){ alert('基金代码需为 6 位数字，或留空'); return null; }

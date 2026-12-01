@@ -332,7 +332,7 @@
     bal = Math.round(bal * 100) / 100;
     var idate = d.initial_date ? checkDate(d.initial_date) : todayStr();
     var rawFc = clip(d.fundCode || d.fund_code, 6);
-    var fc = (typ === 'fund' && /^\d{6}$/.test(rawFc)) ? rawFc : '';
+    var fc = ((typ === 'fund' || typ === 'bankwealth') && /^\d{6}$/.test(rawFc)) ? rawFc : '';
     var row = {
       id: newId(), name: name, type: typ, initial_balance: bal, initial_date: idate,
       note: clip(d.note, 100), parentAccountId: '', fundCode: fc, _seq: nextSeq(),
@@ -369,7 +369,7 @@
         next.fundCode = /^\d{6}$/.test(rawFc) ? rawFc : '';
       }
       if (next.type !== WEALTH_TYPE) next.parentAccountId = '';
-      if (next.type !== 'fund') next.fundCode = '';
+      if (next.type !== 'fund' && next.type !== 'bankwealth') next.fundCode = '';
       return write([{ op: 'put', store: 'accounts', value: next }]).then(function () { return { ok: true }; });
     });
   }
@@ -745,7 +745,7 @@
       var idate = '';
       try { idate = a.initial_date ? checkDate(a.initial_date) : ''; } catch (e) { idate = ''; }
       var rawFc = clip(a.fundCode || a.fund_code, 6);
-      var fc = (typ === 'fund' && /^\d{6}$/.test(rawFc)) ? rawFc : '';
+      var fc = ((typ === 'fund' || typ === 'bankwealth') && /^\d{6}$/.test(rawFc)) ? rawFc : '';
       accOps.push({
         op: 'put', store: 'accounts', value: {
           id: aid, name: clip(a.name, 50) || '未命名账户', type: typ,
