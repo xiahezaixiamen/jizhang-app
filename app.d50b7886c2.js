@@ -39,6 +39,20 @@ analysis: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-wid
 salary:   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3 2"/></svg>',
 data:     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v12c0 1.7 3.1 3 7 3s7-1.3 7-3V6"/><path d="M5 12c0 1.7 3.1 3 7 3s7-1.3 7-3"/></svg>'
 };
+function syncHeadTitle(){
+var hi = document.querySelector('.head-inner');
+if (hi) hi.setAttribute('data-title', tabById(activeTab).label);
+}
+function emptyBox(text){
+return '<div class="empty empty-state">' +
+'<div class="empty-state-ico" aria-hidden="true">' +
+'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">' +
+'<rect x="3" y="5" width="18" height="14" rx="3"/><path d="M3 10h18"/><path d="M8 15h4"/>' +
+'</svg>' +
+'</div>' +
+'<div class="empty-state-sub">' + text + '</div>' +
+'</div>';
+}
 function buildNav(){
 var nav = document.getElementById('nav');
 if (!nav) return;
@@ -47,6 +61,7 @@ return '<button data-tab="' + t.id + '"' +
 (t.id === activeTab ? ' class="active"' : '') + '>' + (TAB_ICONS[t.id] || '') +
 '<span>' + t.label + '</span></button>';
 }).join('');
+syncHeadTitle();
 }
 var AUTO_KIND = {DCA:'dca', FIXED:'fixed'};
 function autoTxOf(kind){
@@ -841,7 +856,7 @@ return privacyOn ? PRIVACY_MASK : (v >= 0 ? '+' : '') + (Math.round(v*10)/10).to
 }
 function insCount(v){ return privacyOn ? PRIVACY_MASK : v + ' 笔'; }
 function insNA(){ return '数据不足'; }
-function insEmpty(note){ return '<div class="empty">' + esc(note) + '</div>'; }
+function insEmpty(note){ return emptyBox(esc(note)); }
 function insTable(head, rows){
 if (!rows.length) return insEmpty('这个区间还没有可展示的记录');
 return '<table><thead><tr>' + head.map(function(h){
@@ -1333,28 +1348,28 @@ var dailySum = sumRole('daily'), wealthSum = sumRole('wealth'), holdSum = sumRol
 var dailyN = accountsByRole('daily').length,
 wealthN = accountsByRole('wealth').length, holdN = accountsByRole('hold').length;
 /* ---- 首屏：一个主数字（本月可花）+ 一张支出构成环图 ---- */
+function fmtHeroAmt(s){
+if (privacyOn || typeof s !== 'string') return s;
+return s.replace(/^([−\-]?¥)/, '<span class="amt-sym">$1</span>')
+.replace(/(\.\d+)$/, '<span class="amt-dec">$1</span>');
+}
 var heroVal = document.getElementById('ov-hero-val');
 if (heroVal){
 heroVal.className = 'ov-hero-val' + (dailySum < -0.005 ? ' red' : '');
-var heroStr = moneyShort(dailySum);
-if (!privacyOn && typeof heroStr === 'string'){
-heroStr = heroStr.replace(/^([−\-]?¥)/, '<span class="amt-sym">$1</span>')
-.replace(/(\.\d+)$/, '<span class="amt-dec">$1</span>');
-}
-heroVal.innerHTML = rollSpan(dailySum, heroStr);
+heroVal.innerHTML = rollSpan(dailySum, fmtHeroAmt(moneyShort(dailySum)));
 }
 var heroFoot = document.getElementById('ov-hero-foot');
 if (heroFoot) heroFoot.textContent = dailyN
 ? '活期 + 银行卡余额 · ' + dailyN + ' 个账户'
 : '还没有日常可用账户';
 var expEl = document.getElementById('ov-hero-exp');
-if (expEl) expEl.innerHTML = rollSpan(m.expense, moneyShort(m.expense));
+if (expEl) expEl.innerHTML = rollSpan(m.expense, fmtHeroAmt(moneyShort(m.expense)));
 var balEl = document.getElementById('ov-hero-bal');
 if (balEl){
 var pos = m.balance > 0.005, neg = m.balance < -0.005;
 balEl.className = neg ? 'red' : (pos ? 'green' : '');
 balEl.innerHTML = (neg ? '−' : (pos ? '+' : '')) +
-rollSpan(Math.abs(m.balance), moneyShort(Math.abs(m.balance)));
+rollSpan(Math.abs(m.balance), fmtHeroAmt(moneyShort(Math.abs(m.balance))));
 }
 renderSurplusCheer(m, {isPayday:isPayday, day:payday, label:bounds ? bounds.label : ''});
 /* 支出构成：与明细页同一个 monthStats.byCat 口径（含自动支出、排除报销） */
@@ -1505,7 +1520,7 @@ body += list.map(acctRow).join('');
 });
 document.getElementById('ov-accounts').innerHTML = db.accounts.length
 ? '<table><thead><tr><th>账户</th><th>类型</th><th class="num">当前余额</th><th style="text-align:right">操作</th></tr></thead><tbody>' + body + '</tbody></table>'
-: '<div class="empty">还没有账户，点击右上角「添加账户」开始</div>';
+: emptyBox('还没有账户，点击右上角「添加账户」开始');
 if (typeof renderOverviewExtras === 'function') renderOverviewExtras();
 }
 function renderSurplusCheer(m, cycleInfo){
@@ -2216,7 +2231,7 @@ emptyTxt = '没有符合条件的记录，放宽条件或点「清空筛选」�
 else
 emptyTxt = '这个月还没有记录';
 }
-box.innerHTML = (shown.length ? html : '<div class="empty">' + emptyTxt + '</div>') +
+box.innerHTML = (shown.length ? html : emptyBox(emptyTxt)) +
 (viewRows.length > ledShown
 ? '<div class="led-more"><button class="btn" data-act="led-more">显示更多（还有 ' +
 (viewRows.length - ledShown) + ' 条）</button></div>'
@@ -2516,7 +2531,7 @@ return '<tr><td>' + t.date.slice(5) + '</td><td>' + desc + '</td>' +
 }).join('') + '</tbody></table>';
 if (list.length > 120) html += '<div class="note">仅显示最近 120 笔</div>';
 } else {
-html += '<div class="empty">这个周期还没有' + (cat ? '该分类的' : '') + '记录</div>';
+html += emptyBox('这个周期还没有' + (cat ? '该分类的' : '') + '记录');
 }
 html += '</div>';
 openModal(cat ? cat + ' · 周期明细' : '周期详细数据', html,
@@ -2742,6 +2757,11 @@ return c.size;
 CHANGELOG 第一条的 v 必须等于当前版本（release.py 会校验），
 所以「版本号」和「这次改了什么」永远不会对不上；只写用户看得懂的改动。 */
 var CHANGELOG = [
+{v:'122', date:'2026-12-01', items:[
+'移动端顶栏恢复毛玻璃吸顶并随页签动态显示标题',
+'统一自定义下拉箭头与极细滚动条，升级各处空状态为带图标卡片',
+'优化深色模式列表悬停色、文本选中高亮，并将金额主次混排扩展至本月支出与结余'
+]},
 {v:'121', date:'2026-12-01', items:[
 '升级数字排版（等宽数字对齐、首页主金额符号与小数主次混排）、按钮轻按与 Toast 弹性动效，以及图表提示框细节'
 ]},
@@ -4483,6 +4503,7 @@ b.classList.toggle('active', b === btn);
 Array.prototype.forEach.call(document.querySelectorAll('section.tab'), function(s){
 s.classList.toggle('show', s.id === 'tab-' + activeTab);
 });
+syncHeadTitle();
 stopSalary();
 renderCurrent();
 });
