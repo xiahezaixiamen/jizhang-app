@@ -1204,8 +1204,17 @@ return localStorage.getItem(OV_CYCLE_KEY) === 'payday' ? 'payday' : 'calendar';
 }
 function ovSetCycleMode(mode){
 var m = mode === 'payday' ? 'payday' : 'calendar';
+var changed = ovGetCycleMode() !== m;
 try { localStorage.setItem(OV_CYCLE_KEY, m); } catch(e){}
 renderOverview();
+if (changed){
+var hero = document.getElementById('ov-hero');
+if (hero){
+hero.classList.remove('ov-cycle-anim');
+void hero.offsetWidth;
+hero.classList.add('ov-cycle-anim');
+}
+}
 }
 function ovGetPayday(){
 if (typeof cpGetDay === 'function') return cpGetDay();
@@ -2715,6 +2724,9 @@ return c.size;
 CHANGELOG 第一条的 v 必须等于当前版本（release.py 会校验），
 所以「版本号」和「这次改了什么」永远不会对不上；只写用户看得懂的改动。 */
 var CHANGELOG = [
+{v:'119', date:'2026-12-01', items:[
+'优化总览「自然月 / 发薪周期」切换时的过渡动画，避免数值与卡片内容生硬跳变'
+]},
 {v:'118', date:'2026-12-01', items:[
 '数据页「版本更新」版本号支持点击跳转至 GitHub 仓库查看完整版本更新说明（CHANGELOG.md）'
 ]},
