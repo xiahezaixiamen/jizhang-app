@@ -1196,6 +1196,81 @@ var it = INSIGHT_CACHE[i];
 if (!it) return;
 openModal(it.lab, it.body, function(){ return true; }, '关闭', true);
 }
+var OV_CYCLE_KEY = 'jizhang.ov.cycleMode';
+function ovGetCycleMode(){
+try {
+return localStorage.getItem(OV_CYCLE_KEY) === 'payday' ? 'payday' : 'calendar';
+} catch(e){ return 'calendar'; }
+}
+function ovSetCycleMode(mode){
+var m = mode === 'payday' ? 'payday' : 'calendar';
+try { localStorage.setItem(OV_CYCLE_KEY, m); } catch(e){}
+renderOverview();
+}
+function ovGetPayday(){
+if (typeof cpGetDay === 'function') return cpGetDay();
+try {
+var v = +(localStorage.getItem('jizhang.cp.day') || 0);
+if (v >= 1 && v <= 31) return v;
+} catch(e){}
+return 1;
+}
+function ovAnchorDate(y, m, day){
+while (m < 0){ m += 12; y -= 1; }
+while (m > 11){ m -= 12; y += 1; }
+return new Date(y, m, Math.min(day, new Date(y, m + 1, 0).getDate()));
+}
+function ovFmtISO(d){
+return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') +
+'-' + String(d.getDate()).padStart(2, '0');
+}
+function ovCycleBounds(day, offset){
+var d = new Date();
+var k = (d.getDate() >= day ? 0 : -1) + (offset || 0);
+var start = ovAnchorDate(d.getFullYear(), d.getMonth() + k, day);
+var nextStart = ovAnchorDate(d.getFullYear(), d.getMonth() + k + 1, day);
+var end = new Date(nextStart.getFullYear(), nextStart.getMonth(), nextStart.getDate() - 1);
+var from = ovFmtISO(start), to = ovFmtISO(end);
+return {
+from: from, to: to,
+label: from.slice(5).replace('-', '/') + '–' + to.slice(5).replace('-', '/')
+};
+}
+function ovRangeStats(from, to){
+var t0 = today(), end = to > t0 ? t0 : to;
+var inc = 0, exp = 0, cnt = 0, byCat = {};
+statTx().forEach(function(t){
+if (!t.date || t.date < from || t.date > end) return;
+if (t.type === 'income'){
+inc += t.amount; cnt++;
+} else if (t.type === 'expense'){
+exp += t.amount; cnt++;
+byCat[t.category] = (byCat[t.category] || 0) + t.amount;
+}
+});
+return {income:inc, expense:exp, count:cnt, byCat:byCat, balance:inc - exp};
+}
+function openPaydayModal(){
+var cur = ovGetPayday(), opts = '';
+for (var i = 1; i <= 31; i++){
+opts += '<option value="' + i + '"' + (i === cur ? ' selected' : '') + '>每月 ' + i + ' 号</option>';
+}
+var body =
+'<div class="field"><label for="ov-payday-sel">发薪日（周期起始日）</label>' +
+'<select id="ov-payday-sel">' + opts + '</select>' +
+'</div>' +
+'<p class="muted" style="font-size:12px;margin:8px 0 0;line-height:1.5">' +
+'开启「发薪周期」后，总览收支、结余率及历史对比将按「发薪日 → 下月发薪日前一天」统计；小月无 31 号时自动顺延至当月最后一天，并与「分析 → 自定义周期」共用此发薪日。' +
+'</p>';
+openModal('设置发薪日', body, function(){
+var sel = document.getElementById('ov-payday-sel');
+var v = Math.min(31, Math.max(1, parseInt(sel && sel.value, 10) || 1));
+if (typeof cpSetDay === 'function') cpSetDay(v);
+else { try { localStorage.setItem('jizhang.cp.day', String(v)); } catch(e){} }
+ovSetCycleMode('payday');
+return true;
+}, '保存');
+}
 function renderOverview(){
 ROLL_SLOTS.length = 0;
 renderInsights(); /* 洞察区属于资产页：只在看这一页时算 */
@@ -1203,8 +1278,28 @@ renderDca();
 renderBackupBar();
 var bal = currentBalances();
 var n = netOf(bal);
-var m = monthStats(thisMonth());
+var cycleMode = ovGetCycleMode(), isPayday = cycleMode === 'payday';
+var payday = ovGetPayday();
+var bounds = isPayday ? ovCycleBounds(payday, 0) : null;
+var m = isPayday ? ovRangeStats(bounds.from, bounds.to) : monthStats(thisMonth());
 var series = buildSeries();
+var calBtn = document.getElementById('ov-mode-cal');
+var payBtn = document.getElementById('ov-mode-pay');
+var pdBtn = document.getElementById('ov-payday-btn');
+if (calBtn) calBtn.className = isPayday ? '' : 'on';
+if (payBtn) payBtn.className = isPayday ? 'on' : '';
+if (pdBtn){
+pdBtn.style.display = isPayday ? '' : 'none';
+if (isPayday) pdBtn.textContent = payday + '号起 · ' + bounds.label + ' ✎';
+}
+var expLab = document.getElementById('ov-hero-exp-lab');
+if (expLab) expLab.textContent = isPayday ? '本期支出' : '本月支出';
+var balLab = document.getElementById('ov-hero-bal-lab');
+if (balLab) balLab.textContent = isPayday ? '本期结余' : '本月结余';
+var catCap = document.getElementById('ov-cat-cap');
+if (catCap) catCap.textContent = isPayday ? '本期支出构成' : '本月支出构成';
+var catLab = document.getElementById('ov-cat-lab');
+if (catLab) catLab.textContent = isPayday ? '本期支出' : '本月支出';
 var prev = series.length >= 2 ? series[series.length-2].net : n.net;
 var delta = n.net - prev;
 var deltaText = series.length >= 2
@@ -1234,7 +1329,7 @@ balEl.className = neg ? 'red' : (pos ? 'green' : '');
 balEl.innerHTML = (neg ? '−' : (pos ? '+' : '')) +
 rollSpan(Math.abs(m.balance), moneyShort(Math.abs(m.balance)));
 }
-renderSurplusCheer(m);
+renderSurplusCheer(m, {isPayday:isPayday, day:payday, label:bounds ? bounds.label : ''});
 /* 支出构成：与明细页同一个 monthStats.byCat 口径（含自动支出、排除报销） */
 var cats = Object.keys(m.byCat || {}).sort(function(a,b){ return m.byCat[b] - m.byCat[a]; });
 var catTotal = cats.reduce(function(s,c){ return s + m.byCat[c]; }, 0);
@@ -1269,7 +1364,7 @@ return c.label + '：' + money(c.parsed) +
 });
 } else {
 draw('c-ov-cat', {type:'doughnut',
-data:{labels:['本月还没有支出'], datasets:[{data:[1], backgroundColor:[cssv('--fill-hover','#e5e7eb')], borderWidth:0}]},
+data:{labels:[(isPayday ? '本周期' : '本月') + '还没有支出'], datasets:[{data:[1], backgroundColor:[cssv('--fill-hover','#e5e7eb')], borderWidth:0}]},
 options:{responsive:true, maintainAspectRatio:false, cutout:'68%',
 plugins:{legend:{display:false}, tooltip:{enabled:false}}}});
 }
@@ -1277,7 +1372,7 @@ document.getElementById('ov-metrics').innerHTML =
 metricCard('净资产', moneyShort(n.net), deltaText, null, rollIndex(n.net)) +
 metricCard('银行理财', moneyShort(wealthSum), wealthN + ' 个 · 挂卡不计入可用余额', null, rollIndex(wealthSum)) +
 metricCard('长期持有', moneyShort(holdSum), holdN + ' 个 · 不参与日常消费', null, rollIndex(holdSum)) +
-metricCard('本月收入', moneyShort(m.income),
+metricCard(isPayday ? '本期收入' : '本月收入', moneyShort(m.income),
 '工资 / 奖金 / 报销等', null, rollIndex(m.income));
 /* 折叠区里的图表在 display:none 下建实例拿不到尺寸，展开后必须重新量一次 */
 var fold = document.getElementById('ov-fold');
@@ -1386,9 +1481,14 @@ document.getElementById('ov-accounts').innerHTML = db.accounts.length
 : '<div class="empty">还没有账户，点击右上角「添加账户」开始</div>';
 if (typeof renderOverviewExtras === 'function') renderOverviewExtras();
 }
-function renderSurplusCheer(m){
+function renderSurplusCheer(m, cycleInfo){
 var el = document.getElementById('ov-surplus-cheer');
 if (!el) return;
+var isPayday = !!(cycleInfo && cycleInfo.isPayday);
+var pWord = isPayday ? '本周期' : '本月';
+var histUnit = isPayday ? '个周期' : '个月';
+var histShort = isPayday ? '期' : '月';
+var scopePrefix = (isPayday && cycleInfo.label) ? (cycleInfo.label + ' · ') : '';
 var hasFlow = (m.income > 0.005 || m.expense > 0.005);
 var sal = (typeof salLoad === 'function') ? salLoad() : null;
 var salMonthly = (sal && sal.monthly > 0.005) ? sal.monthly : 0;
@@ -1410,11 +1510,13 @@ el.innerHTML =
 '<div class="sc-bar-wrap"><div class="sc-bar-fill" style="width:0%"></div><span class="sc-mark" aria-hidden="true"></span></div>';
 return;
 }
-/* 历史近 6 个月有收支记录的月份，用于纵向自我对比 */
+/* 历史近 6 个周期/自然月有收支记录的区间，用于纵向自我对比 */
 var ym = thisMonth();
 var hist = [];
 for (var i = 1; i <= 6; i++){
-var st = monthStats(monthShift(ym, -i));
+var st = isPayday
+? (function(){ var b = ovCycleBounds(cycleInfo.day, -i); return ovRangeStats(b.from, b.to); })()
+: monthStats(monthShift(ym, -i));
 if (st.income > 0.005 || st.expense > 0.005) hist.push(st.balance);
 }
 var n3 = Math.min(3, hist.length);
@@ -1429,7 +1531,7 @@ var rateStr = (Math.round(rate * 10) / 10).toFixed(1) + '%';
 var target20 = baseInc * 0.2;
 var diff20 = balForRate - target20;
 barW = Math.max(0, Math.min(100, rate / 50 * 100));
-meta = usedSal ? '按月薪基准估算 · 50/30/20 准则' : '50/30/20 国际储蓄准则';
+meta = scopePrefix + (usedSal ? '按月薪基准估算 · 50/30/20 准则' : '50/30/20 国际储蓄准则');
 if (rate >= 35){
 cls = 'great';
 badge = '储蓄率 ' + rateStr + ' · 高自律';
@@ -1445,33 +1547,33 @@ msg = '距 20% 健康储蓄线仅差 <b>' + moneyShort(-diff20) + '</b>，再坚
 } else if (rate >= 0){
 cls = 'mid';
 badge = '储蓄率 ' + rateStr + ' · 守住正结余';
-msg = '本月保持正结余，距 20% 健康线还差 <b>' + moneyShort(-diff20) + '</b>';
+msg = pWord + '保持正结余，距 20% 健康线还差 <b>' + moneyShort(-diff20) + '</b>';
 } else {
 cls = 'low';
-badge = '本月暂为负结余';
+badge = pWord + '暂为负结余';
 msg = '距收支平衡差 <b>' + moneyShort(Math.abs(balForRate)) + '</b>，后续收入入账后会自动回正';
 }
 } else {
 cls = m.balance >= 0 ? 'mid' : 'low';
 badge = m.balance >= 0 ? '正结余' : '暂为负结余';
-meta = '记入本月收入或设置月薪后可计算储蓄率';
+meta = scopePrefix + '记入' + pWord + '收入或设置月薪后可计算储蓄率';
 msg = m.balance >= 0
-? '本月已结余 <b>' + moneyShort(m.balance) + '</b>'
-: '本月暂未记入收入，当前支出 <b>' + moneyShort(m.expense) + '</b>';
+? pWord + '已结余 <b>' + moneyShort(m.balance) + '</b>'
+: pWord + '暂未记入收入，当前支出 <b>' + moneyShort(m.expense) + '</b>';
 }
 /* 副维度：个人历史纵向成长激励 */
 var histHtml = '';
 if (hist.length >= 1 && !usedSal){
 var parts = [];
 if (hist.length >= 2 && m.balance > 0.005 && m.balance > max6 + 0.005){
-parts.push('<span class="sc-hist-tag">创近 ' + hist.length + ' 个月新高</span>');
+parts.push('<span class="sc-hist-tag">创近 ' + hist.length + ' ' + histUnit + '新高</span>');
 }
 var vsAvg = m.balance - avg3;
 if (vsAvg > 0.005){
 var pctUp = avg3 > 0.005 ? ' (+' + Math.round(vsAvg / avg3 * 100) + '%)' : '';
-parts.push('<span>比近 ' + n3 + ' 月均值多存 <b>' + moneyShort(vsAvg) + '</b>' + pctUp + '</span>');
+parts.push('<span>比近 ' + n3 + ' ' + histShort + '均值多存 <b>' + moneyShort(vsAvg) + '</b>' + pctUp + '</span>');
 } else if (avg3 > 0.005){
-parts.push('<span>近 ' + n3 + ' 月平均结余 ' + moneyShort(avg3) + '</span>');
+parts.push('<span>近 ' + n3 + ' ' + histShort + '平均结余 ' + moneyShort(avg3) + '</span>');
 }
 if (parts.length){
 histHtml = '<div class="sc-hist">' + parts.join('') + '</div>';
@@ -2613,6 +2715,9 @@ return c.size;
 CHANGELOG 第一条的 v 必须等于当前版本（release.py 会校验），
 所以「版本号」和「这次改了什么」永远不会对不上；只写用户看得懂的改动。 */
 var CHANGELOG = [
+{v:'117', date:'2026-12-01', items:[
+'总览页新增「自然月 / 发薪周期」切换开关，开启后收支指标与结余率鼓励同步按「发薪日 → 下月发薪日前一天」统计，并与分析页自定义周期共用发薪日设置'
+]},
 {v:'116', date:'2026-12-01', items:[
 '回退至 v113 功能状态：移除基金实时估值面板与代码字段（公开盘中估值接口已停服）'
 ]},
