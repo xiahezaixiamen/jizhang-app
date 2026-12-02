@@ -670,6 +670,7 @@ modalDel = null;
 /* 每次打开都是新的一层：清掉上一层的「关闭后返回」动作与单日弹窗标记。
 调用方若要「关闭后回到原弹窗」，在 openModal 之后再设置 modalReturn。 */
 modalReturn = null;
+delete mask.spendCategory;
 delete mask.dataset.day;
 delete mask.dataset.month;
 var delBtn = document.getElementById('modal-del');
@@ -701,6 +702,7 @@ var mask = document.getElementById('modal-mask');
 mask.classList.remove('show');
 syncModalViewport();
 document.documentElement.classList.remove('modal-open');
+delete mask.spendCategory;
 delete mask.dataset.day;
 delete mask.dataset.month;
 modalOK = null;
@@ -943,17 +945,26 @@ return '<td' + (head[i] && head[i].num ? ' class="num"' : '') + '>' + c + '</td>
 }).join('') + '</tr>';
 }).join('') + '</tbody></table>';
 }
-function insRecordRows(list, limit){
+function insRecordRows(list, limit, editable){
 var lim = limit || 40;
 var rows = list.slice(0, lim).map(function(t){
 var acc = accountById(t.accountId);
 var sub = t.date.slice(5) + (acc ? ' · ' + acc.name : '') +
 (t.auto ? ' · 自动' : '') + (t.note ? ' · ' + t.note : '');
-return '<div class="row"><span class="name">' + insText(esc(t.category || '其他')) +
+var content = '<span class="name">' + insText(esc(t.category || '其他')) +
 ' <small>' + insText(esc(sub)) + '</small></span>' +
-'<span class="num">' + money(t.amount) + '</span></div>';
+'<span class="num">' + money(t.amount) + '</span>';
+if (editable && !t.auto && t.id){
+return '<button type="button" class="row spend-edit" data-act="tx-edit" data-id="' + esc(t.id) + '">' +
+content + '<span aria-hidden="true">›</span></button>';
+}
+return '<div class="row">' + content + '</div>';
 }).join('');
 if (!rows) return insEmpty('这个区间还没有支出记录');
+if (editable && list.length > lim){
+return rows + '<button type="button" class="btn spend-more" data-act="ov-category-more">显示更多（' +
+lim + '/' + list.length + '）</button>';
+}
 return rows + (list.length > lim
 ? '<div class="note">仅显示前 ' + lim + ' 条，共 ' + insText(list.length + ' 条') + '</div>' : '');
 }
@@ -1352,12 +1363,18 @@ list.innerHTML = rows.slice(0, 4).join('') + (rows.length > 4
 function openSpendCategory(cat){
 if (privacyOn) return;
 var bounds = ovSpendPeriod();
-var end = bounds.to > today() ? today() : bounds.to;
-var rows = spendIn(bounds.from, end).filter(function(t){ return (t.category || '其他') === cat; })
+showSpendCategory({kind:'category', key:cat, from:bounds.from, to:bounds.to > today() ? today() : bounds.to, limit:120});
+}
+function spendCategoryBody(ctx){
+var rows = spendIn(ctx.from, ctx.to).filter(function(t){ return (t.category || '其他') === ctx.key; })
 .sort(function(a,b){ return b.date.localeCompare(a.date); });
-var body = '<div class="insight-detail"><p class="note">' + bounds.from + ' 至 ' + end +
-' · ' + rows.length + ' 笔 · ' + money(spendTotal(rows)) + '</p>' + insRecordRows(rows, 120) + '</div>';
-openModal(cat + ' · 支出明细', body, function(){ return true; }, '关闭', true);
+return '<div class="insight-detail spend-detail"><p class="note">' + ctx.from + ' 至 ' + ctx.to +
+' · ' + rows.length + ' 笔 · ' + money(spendTotal(rows)) + '</p>' + insRecordRows(rows, ctx.limit, true) + '</div>';
+}
+function showSpendCategory(ctx){
+if (privacyOn) return;
+openModal(ctx.key + ' · 支出明细', spendCategoryBody(ctx), function(){ return true; }, '关闭', true);
+document.getElementById('modal-mask').spendCategory = ctx;
 }
 function openPaydayModal(){
 var cur = ovGetPayday(), opts = '';
@@ -2148,11 +2165,20 @@ var iso = ledDayIsoOf();
 if (iso) return {kind: 'day', key: iso};
 var m = ledMonthOf();
 if (m) return {kind: 'month', key: m};
-return null;
+var mask = document.getElementById('modal-mask');
+return mask && mask.classList.contains('show') ? mask.spendCategory || null : null;
 }
 /* 数据变更后只换弹窗内容：不调 openModal，撤销 toast 不会被 hideUndo 清掉，
 弹窗也不会闪一下。由 reload() 在每次数据刷新后调用。 */
 function ledRefreshPopup(){
+var ctx = ledPopupCtx();
+if (ctx && ctx.kind === 'category'){
+if (privacyOn){ closeModal(); return; }
+var box = document.getElementById('modal-body'), top = box.scrollTop;
+box.innerHTML = spendCategoryBody(ctx);
+box.scrollTop = top;
+return;
+}
 var iso = ledDayIsoOf();
 if (iso){
 var x = ledDayBody(iso);
@@ -2230,10 +2256,13 @@ var ctx = ledPopupCtx();
 if (!ctx) return;
 var exists = db.transactions.some(function(t){ return t.id === id; });
 if (!exists) return;
+var box = document.getElementById('modal-body'), top = box.scrollTop;
 openTxModal(id);
 modalReturn = function(){
-if (ctx.kind === 'day') ledOpenDay(ctx.key);
+if (ctx.kind === 'category') showSpendCategory(ctx);
+else if (ctx.kind === 'day') ledOpenDay(ctx.key);
 else ledOpenMonth(ctx.key);
+box.scrollTop = top;
 };
 }
 function ledDayEdit(id){ ledPopupEdit(id); }
@@ -2793,6 +2822,10 @@ return c.size;
 CHANGELOG 第一条的 v 必须等于当前版本（release.py 会校验），
 所以「版本号」和「这次改了什么」永远不会对不上；只写用户看得懂的改动。 */
 var CHANGELOG = [
+{v:'133', date:'2026-12-02', items:[
+'在首页分类明细中点手记流水即可修改，保存后回到原分类和浏览位置',
+'完整备份带上心愿单、算薪设置和发薪日，导入前可查看恢复范围'
+]},
 {v:'132', date:'2026-12-02', items:[
 '底部导航点按后立即高亮并切换页面，首页初次打开和切换统计周期时仍有卡片入场动效'
 ]},
@@ -3256,7 +3289,7 @@ tabById(activeTab).render();
 /* ================= 渲染：算薪（实时收入计数器） ================= */
 /* 口径：月薪 ÷ 月工作天数 = 日薪；日薪 ÷ 每日净工作秒数 = 秒薪；
 今日已赚按「上班 → 当前」的净工作秒数匀速累加，午休/下班后不再增长。
-配置只存本机 localStorage，不进后端、不进备份文件。 */
+配置存于本机，随完整 JSON 备份迁移。 */
 var SAL_KEY = 'jz_salary_v1', SAL_TODAY_KEY = 'jz_salary_today_v1';
 var SAL_DEFAULT = {monthly:12000, daysMode:'auto', days:21.75,
 start:'09:00:00', end:'18:00:00', lunchStart:'12:00:00', lunchMin:60};
@@ -3289,6 +3322,9 @@ return salClock(salTime(v, salTime(def, 0)), true);
 function salLoad(){
 var c = {};
 try { c = JSON.parse(lsGet(SAL_KEY) || '{}') || {}; } catch(e){ c = {}; }
+return normalizeSalary(c);
+}
+function normalizeSalary(c){
 var start = salNormTime(c.start, SAL_DEFAULT.start);
 var end = salNormTime(c.end, SAL_DEFAULT.end);
 if (salTime(end, 0) <= salTime(start, 0)){
@@ -3431,7 +3467,7 @@ salSet('sal-formula', privacyOn ? '金额已隐藏，点右上角眼睛显示'
 (r.span / 3600).toFixed(2) + ' 小时 = ' + salMoney(r.perSec) + '/秒');
 salSet('sal-note', '日薪 = 月薪 ÷ 月工作天数；秒薪 = 日薪 ÷ 净工作秒数（自动扣除落在班次内的午休）。' +
 '今日已赚从上班时刻按秒累加，午休与下班后停止增长；本月已赚按日历工作日估算。' +
-'设置只保存在这台设备的浏览器里，不进账本备份。');
+'月薪、工作时段和午休设置会随完整备份恢复。');
 }
 var SAL_STATES = {
 rest:   ['今天休息',  'background:var(--fill);color:var(--muted)'],
@@ -4390,10 +4426,10 @@ return;
 fallback();
 }
 function exportJSON(){
-var payload = {version: 5, exported_at: new Date().toISOString(),
+var payload = {version: 6, exported_at: new Date().toISOString(),
 data: {accounts: db.accounts, transactions: db.transactions,
 dca: db.dca, fixed: db.fixed, skips: db.skips || [],
-budgets: (typeof loadBudgets === 'function') ? loadBudgets() : undefined}};
+budgets: loadBudgets(), wishlist: loadWishlist(), salary: salLoad(), payday: cpGetDay()}};
 shareOrDownload('记账备份-' + today() + '.json', JSON.stringify(payload, null, 2));
 }
 /* ================= 交互：备份提醒 ================= */
@@ -4499,27 +4535,92 @@ if (t && t.type === 'expense' && t.accountId === '') t.legacyUnassigned = true;
 }
 return data;
 }
+function backupSettings(data){
+var settings = [];
+function add(field, key, label, value){
+settings.push({field:field, key:key, label:label, value:JSON.stringify(value)});
+}
+if ('budgets' in data){
+if (!data.budgets || typeof data.budgets !== 'object' || Array.isArray(data.budgets)) throw Error('预算格式有误');
+add('budgets', BUDGET_KEY, '月度预算', sanitizeBudgets(data.budgets));
+}
+if ('wishlist' in data){
+if (!Array.isArray(data.wishlist)) throw Error('心愿单格式有误');
+var ids = new Set();
+var list = data.wishlist.map(function(w){
+if (!w || typeof w.id !== 'string' || !w.id || ids.has(w.id) ||
+typeof w.name !== 'string' || !w.name.trim() || !Number.isFinite(w.price) || w.price <= 0 ||
+(w.note != null && typeof w.note !== 'string') || (w.category != null && typeof w.category !== 'string')){
+throw Error('心愿单含无效或重复的项目');
+}
+ids.add(w.id);
+return {id:w.id, name:w.name, price:w.price, category:w.category || '购物', note:w.note || ''};
+});
+add('wishlist', WISH_KEY, '心愿单（' + list.length + ' 项）', list);
+}
+if ('salary' in data){
+var s = data.salary;
+if (!s || typeof s !== 'object') throw Error('算薪设置格式有误');
+var salary = normalizeSalary(s);
+if (Object.keys(salary).some(function(k){ return salary[k] !== s[k]; })) throw Error('算薪设置含无效的金额或时段');
+add('salary', SAL_KEY, '算薪设置', salary);
+}
+if ('payday' in data){
+if (!Number.isInteger(data.payday) || data.payday < 1 || data.payday > 31) throw Error('发薪日应为 1 至 31 号');
+add('payday', CP_DAY_KEY, '发薪日', data.payday);
+}
+return settings;
+}
+async function restoreBackup(data, settings){
+var ledger = Object.assign({}, data), written = [];
+try {
+for (var setting of settings){
+delete ledger[setting.field];
+var previous = localStorage.getItem(setting.key);
+localStorage.setItem(setting.key, setting.value);
+written.push({key:setting.key, previous:previous});
+}
+return await api('/api/import', {method:'POST', body:ledger});
+} catch(e){
+written.reverse().forEach(function(entry){
+if (entry.previous === null) localStorage.removeItem(entry.key);
+else localStorage.setItem(entry.key, entry.previous);
+});
+throw e;
+}
+}
+var importingBackup = false;
 function doImportJSON(ev){
 var file = ev.target.files[0];
 ev.target.value = '';
-if (!file) return;
+if (!file || importingBackup) return;
+importingBackup = true;
 var reader = new FileReader();
+reader.onerror = function(){ importingBackup = false; alert('无法读取备份文件'); };
 reader.onload = async function(){
 try {
 var data = readBackup(JSON.parse(reader.result));
+var settings = backupSettings(data);
 var records = data.transactions || data.expenses || [];
 var description = data.transactions ? '流水' : '历史支出';
 var message = '这份备份含 ' + data.accounts.length + ' 个账户、' + records.length + ' 笔' + description +
-'。导入后将替换本机的账户、流水和规则。';
+'。将覆盖本机的账户、流水、定投和固定支出规则。' +
+(settings.length ? '同时恢复：' + settings.map(function(s){ return s.label; }).join('、') + '。' : '') +
+(settings.length < 4 ? '文件未包含的本机设置会保留。' : '');
 if (!(await askConfirm(message,
 {title: '导入备份', okLabel: '覆盖导入', danger: true}))) return;
-var res = await api('/api/import', {method:'POST', body: data});
-if (data.budgets && typeof importBudgets === 'function') importBudgets(data.budgets);
+var res = await restoreBackup(data, settings);
+if ('salary' in data) salCfg = salLoad();
+if ('payday' in data){
+cpDayMem = data.payday;
+document.getElementById('cp-day').value = String(data.payday);
+}
 await reload();
+if ('payday' in data) cpPreset(0);
 alert('导入完成：' + res.accounts + ' 个账户、' + res.transactions + ' 条流水。');
 } catch(e){
 alert('导入失败：' + (e.message || '不是有效的备份文件'));
-}
+} finally { importingBackup = false; }
 };
 reader.readAsText(file);
 }
@@ -5099,7 +5200,6 @@ if (!raw) return {total: 0, cats: {}};
 try { return sanitizeBudgets(JSON.parse(raw)); } catch(e){ return {total: 0, cats: {}}; }
 }
 function saveBudgets(b){ lsSet(BUDGET_KEY, JSON.stringify(sanitizeBudgets(b))); }
-function importBudgets(b){ if (b && typeof b === 'object') saveBudgets(b); }
 function hasBudget(b){ return b.total > 0 || Object.keys(b.cats).length > 0; }
 function bdLevel(r){ return r >= 1 ? 'over' : (r >= 0.8 ? 'warn' : 'ok'); }
 function bdBar(r){
@@ -5353,6 +5453,12 @@ openQuickModal(p);
 };
 ACTIONS['budget-edit'] = function(){ openBudgetModal(); };
 ACTIONS['ov-category'] = openSpendCategory;
+ACTIONS['ov-category-more'] = function(){
+var ctx = ledPopupCtx();
+if (!ctx || ctx.kind !== 'category' || privacyOn) return;
+ctx.limit += 120;
+ledRefreshPopup();
+};
 ACTIONS['ob-add-acct'] = function(){ openAccountModal(); };
 ACTIONS['ob-demo'] = function(){ return loadDemo(); };
 ACTIONS['theme-mode'] = function(id){ setThemeMode(id); };
