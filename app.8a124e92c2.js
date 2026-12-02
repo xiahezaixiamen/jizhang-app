@@ -325,6 +325,60 @@ out.push(yy + '-' + String(mm+1).padStart(2,'0'));
 }
 return out;
 }
+/* 共用发薪周期边界与区间统计：总览页「发薪周期」与分析页「自定义周期」共用，避免两处逻辑漂移 */
+function calcAnchorDate(y, m, day){
+while (m < 0){ m += 12; y -= 1; }
+while (m > 11){ m -= 12; y += 1; }
+return new Date(y, m, Math.min(day, new Date(y, m + 1, 0).getDate()));
+}
+function fmtISODate(d){
+return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') +
+'-' + String(d.getDate()).padStart(2, '0');
+}
+function calcCycleBounds(day, offset, inclusiveEnd){
+var d = new Date();
+var k = (d.getDate() >= day ? 0 : -1) + (offset || 0);
+var start = calcAnchorDate(d.getFullYear(), d.getMonth() + k, day);
+var nextStart = calcAnchorDate(d.getFullYear(), d.getMonth() + k + 1, day);
+var end = inclusiveEnd
+? new Date(nextStart.getFullYear(), nextStart.getMonth(), nextStart.getDate() - 1)
+: nextStart;
+var from = fmtISODate(start), to = fmtISODate(end);
+return {
+from: from, to: to,
+label: from.slice(5).replace('-', '/') + '–' + to.slice(5).replace('-', '/')
+};
+}
+function calcRangeStats(from, to, opts){
+var detail = !!(opts && opts.detail);
+var t0 = today(), end = to > t0 ? t0 : to;
+var inc = 0, exp = 0, cnt = 0, expCnt = 0, auto = 0;
+var byCat = {}, catMap = {}, list = [];
+statTx().forEach(function(t){
+if (!t.date || t.date < from || t.date > end) return;
+var a = t.amount || 0;
+if (t.type === 'income'){
+inc += a; cnt++;
+if (detail) list.push(t);
+} else if (t.type === 'expense'){
+exp += a; cnt++; expCnt++;
+byCat[t.category] = (byCat[t.category] || 0) + a;
+if (detail){
+list.push(t);
+if (t.auto) auto += a;
+var ck = t.category || '其他';
+if (!catMap[ck]) catMap[ck] = {amount:0, count:0};
+catMap[ck].amount += a; catMap[ck].count++;
+}
+}
+});
+if (!detail) return {income:inc, expense:exp, count:cnt, byCat:byCat, balance:inc - exp};
+list.sort(function(x, y){ return x.date < y.date ? 1 : (x.date > y.date ? -1 : 0); });
+var cats = Object.keys(catMap).map(function(k){
+return {cat:k, amount:catMap[k].amount, count:catMap[k].count};
+}).sort(function(a, b){ return b.amount - a.amount; });
+return {income:inc, expense:exp, count:expCnt, auto:auto, cats:cats, list:list, balance:inc - exp};
+}
 /* ================= 主题：浅色 / 暗色玻璃 =================
 配色全部挂在 CSS 变量上，这里只切 html[data-theme]，再让图表重新读一遍颜色。
 默认浅色；用户切过就记在本地，下次由 head 里的内联脚本在首帧前恢复。 */
@@ -1257,40 +1311,11 @@ if (v >= 1 && v <= 31) return v;
 } catch(e){}
 return 1;
 }
-function ovAnchorDate(y, m, day){
-while (m < 0){ m += 12; y -= 1; }
-while (m > 11){ m -= 12; y += 1; }
-return new Date(y, m, Math.min(day, new Date(y, m + 1, 0).getDate()));
-}
-function ovFmtISO(d){
-return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') +
-'-' + String(d.getDate()).padStart(2, '0');
-}
 function ovCycleBounds(day, offset){
-var d = new Date();
-var k = (d.getDate() >= day ? 0 : -1) + (offset || 0);
-var start = ovAnchorDate(d.getFullYear(), d.getMonth() + k, day);
-var nextStart = ovAnchorDate(d.getFullYear(), d.getMonth() + k + 1, day);
-var end = new Date(nextStart.getFullYear(), nextStart.getMonth(), nextStart.getDate() - 1);
-var from = ovFmtISO(start), to = ovFmtISO(end);
-return {
-from: from, to: to,
-label: from.slice(5).replace('-', '/') + '–' + to.slice(5).replace('-', '/')
-};
+return calcCycleBounds(day, offset, true);
 }
 function ovRangeStats(from, to){
-var t0 = today(), end = to > t0 ? t0 : to;
-var inc = 0, exp = 0, cnt = 0, byCat = {};
-statTx().forEach(function(t){
-if (!t.date || t.date < from || t.date > end) return;
-if (t.type === 'income'){
-inc += t.amount; cnt++;
-} else if (t.type === 'expense'){
-exp += t.amount; cnt++;
-byCat[t.category] = (byCat[t.category] || 0) + t.amount;
-}
-});
-return {income:inc, expense:exp, count:cnt, byCat:byCat, balance:inc - exp};
+return calcRangeStats(from, to);
 }
 function openPaydayModal(){
 var cur = ovGetPayday(), opts = '';
@@ -2387,24 +2412,10 @@ function cpSetDay(v){
 cpDayMem = v;
 try { localStorage.setItem(CP_DAY_KEY, String(v)); } catch(e){}
 }
-/* 短月没有 31 号时自动落到当月最后一天，避免跨月区间算错 */
-function cpAnchor(y, m, day){
-while (m < 0){ m += 12; y -= 1; }
-while (m > 11){ m -= 12; y += 1; }
-return new Date(y, m, Math.min(day, new Date(y, m + 1, 0).getDate()));
-}
-function cpISO(d){
-return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') +
-'-' + String(d.getDate()).padStart(2,'0');
-}
 /* 初始化定位到含今天的「发薪日 → 下月发薪日」；页面上的上期/下期走 cpShift 相对平移 */
 function cpCycle(day, offset){
-var d = new Date();
-var k = (d.getDate() >= day ? 0 : -1) + (offset || 0);
-return {
-from: cpISO(cpAnchor(d.getFullYear(), d.getMonth() + k, day)),
-to:   cpISO(cpAnchor(d.getFullYear(), d.getMonth() + k + 1, day))
-};
+var b = calcCycleBounds(day, offset, false);
+return {from: b.from, to: b.to};
 }
 function cpPreset(offset){
 CP_ANCHOR = cpGetDay();
@@ -2420,32 +2431,13 @@ if (!fi || !ti || !fi.value || !ti.value) return;
 var f = new Date(fi.value + 'T00:00:00'), t = new Date(ti.value + 'T00:00:00');
 if (isNaN(f.getTime()) || isNaN(t.getTime())) return;
 var day = CP_ANCHOR || f.getDate();
-fi.value = cpISO(cpAnchor(f.getFullYear(), f.getMonth() + delta, day));
-ti.value = cpISO(cpAnchor(t.getFullYear(), t.getMonth() + delta, day));
+fi.value = fmtISODate(calcAnchorDate(f.getFullYear(), f.getMonth() + delta, day));
+ti.value = fmtISODate(calcAnchorDate(t.getFullYear(), t.getMonth() + delta, day));
 CP_ANCHOR = day;
 cpRender();
 }
 function cpStats(from, to){
-var end = to > today() ? today() : to;
-var inc = 0, exp = 0, expCnt = 0, auto = 0, byCat = {}, list = [];
-statTx().forEach(function(t){
-if (!t.date || t.date < from || t.date > end) return;
-var a = t.amount || 0;
-if (t.type === 'income'){
-inc += a; list.push(t);
-} else if (t.type === 'expense'){
-exp += a; expCnt++; list.push(t);
-if (t.auto) auto += a;
-var k = t.category || '其他';
-if (!byCat[k]) byCat[k] = {amount:0, count:0};
-byCat[k].amount += a; byCat[k].count++;
-}
-});
-list.sort(function(x,y){ return x.date < y.date ? 1 : (x.date > y.date ? -1 : 0); });
-var cats = Object.keys(byCat).map(function(k){
-return {cat:k, amount:byCat[k].amount, count:byCat[k].count};
-}).sort(function(a,b){ return b.amount - a.amount; });
-return {income:inc, expense:exp, count:expCnt, auto:auto, cats:cats, list:list};
+return calcRangeStats(from, to, {detail: true});
 }
 function cpRender(){
 var fi = document.getElementById('cp-from'), ti = document.getElementById('cp-to');
@@ -2784,6 +2776,11 @@ return c.size;
 CHANGELOG 第一条的 v 必须等于当前版本（release.py 会校验），
 所以「版本号」和「这次改了什么」永远不会对不上；只写用户看得懂的改动。 */
 var CHANGELOG = [
+{v:'127', date:'2026-12-02', items:[
+'心愿单新增横向滑动页码指示器，多条心愿时一眼看清当前位置与可滑提示',
+'优化深色模式次级文字对比度与手机端指标卡片副标题字号，阅读更清晰',
+'合并总览与分析页的发薪周期统计逻辑，并支持自动生成版本更新说明文档'
+]},
 {v:'126', date:'2026-12-02', items:[
 '优化「自然月 / 发薪周期」切换动画，切换后卡片从左侧平滑滑入',
 '心愿单改为左右横向滑动卡片布局，避免心愿较多时上下堆积'
@@ -5882,6 +5879,11 @@ evalHtml +
 (it.note ? '<div class="wish-note">' + esc(it.note) + '</div>' : '') +
 '</div>';
 }).join('') + '</div>' +
+(list.length > 1
+? '<div class="wish-dots" id="wish-dots" aria-hidden="true">' +
+list.map(function(_, idx){ return '<i' + (idx === 0 ? ' class="on"' : '') + '></i>'; }).join('') +
+'</div>'
+: '') +
 (privacyOn ? '' : '<div class="wish-method">评估依据：50/30/20 弹性预算（月薪 30%）、1% 年收入冷静期法则、流动余额安全线</div>');
 }
 html += '<div class="wish-foot">' +
@@ -5889,6 +5891,26 @@ html += '<div class="wish-foot">' +
 '<button class="btn btn-sm btn-primary" type="button" data-act="wish-add">＋ 添加心愿</button>' +
 '</div>';
 body.innerHTML = html;
+if (list.length > 1){
+var wl = body.querySelector('.wish-list');
+var dots = body.querySelectorAll('#wish-dots i');
+if (wl && dots.length){
+var rafId = 0;
+wl.addEventListener('scroll', function(){
+if (rafId) return;
+rafId = requestAnimationFrame(function(){
+rafId = 0;
+var sl = wl.scrollLeft, base = wl.firstElementChild ? wl.firstElementChild.offsetLeft : 0;
+var best = 0, bestDist = Infinity;
+for (var j = 0; j < wl.children.length; j++){
+var d = Math.abs((wl.children[j].offsetLeft - base) - sl);
+if (d < bestDist){ bestDist = d; best = j; }
+}
+for (var k = 0; k < dots.length; k++) dots[k].classList.toggle('on', k === best);
+});
+}, {passive: true});
+}
+}
 }
 function openWishModal(editId){
 var list = loadWishlist();
