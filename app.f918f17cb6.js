@@ -2784,6 +2784,10 @@ return c.size;
 CHANGELOG 第一条的 v 必须等于当前版本（release.py 会校验），
 所以「版本号」和「这次改了什么」永远不会对不上；只写用户看得懂的改动。 */
 var CHANGELOG = [
+{v:'126', date:'2026-12-02', items:[
+'优化「自然月 / 发薪周期」切换动画，切换后卡片从左侧平滑滑入',
+'心愿单改为左右横向滑动卡片布局，避免心愿较多时上下堆积'
+]},
 {v:'125', date:'2026-12-02', items:[
 '新增账户「归档 / 停用」功能：余额清零不再使用的账户可归档隐藏（不再出现在活跃列表和记账下拉框中），但历史流水、转账余额、统计图表与备份导入导出 100% 完整保留，随时可一键恢复',
 '在删除有流水的账户时增加「改为归档（保留流水）」快捷引导，避免误删历史账单'
@@ -5881,7 +5885,7 @@ evalHtml +
 (privacyOn ? '' : '<div class="wish-method">评估依据：50/30/20 弹性预算（月薪 30%）、1% 年收入冷静期法则、流动余额安全线</div>');
 }
 html += '<div class="wish-foot">' +
-'<span class="muted small">点击商品可修改、删除或直接记账</span>' +
+'<span class="muted small">' + (list.length > 1 ? '左右滑动切换心愿 · 点击可修改或删除' : '点击商品可修改、删除或直接记账') + '</span>' +
 '<button class="btn btn-sm btn-primary" type="button" data-act="wish-add">＋ 添加心愿</button>' +
 '</div>';
 body.innerHTML = html;
