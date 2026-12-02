@@ -53,10 +53,19 @@ return '<div class="empty empty-state">' +
 '<div class="empty-state-sub">' + text + '</div>' +
 '</div>';
 }
+function selectSegment(group, key, value){
+Array.prototype.forEach.call(group.querySelectorAll('button'), function(button, index){
+var selected = button.dataset[key] === value;
+button.classList.toggle('on', selected);
+button.setAttribute('aria-pressed', String(selected));
+if (selected) group.dataset.selected = index;
+});
+}
 function buildNav(){
 var nav = document.getElementById('nav');
 if (!nav) return;
-nav.innerHTML = TABS.map(function(t){
+nav.innerHTML = TABS.map(function(t, index){
+if (t.id === activeTab) nav.dataset.selected = index;
 return '<button data-tab="' + t.id + '"' +
 (t.id === activeTab ? ' class="active" aria-current="page"' : '') + '>' + (TAB_ICONS[t.id] || '') +
 '<span>' + t.label + '</span></button>';
@@ -1287,8 +1296,21 @@ return localStorage.getItem(OV_CYCLE_KEY) === 'payday' ? 'payday' : 'calendar';
 } catch(e){ return 'calendar'; }
 }
 function ovSetCycleMode(mode){
+if (mode === ovGetCycleMode()) return;
 try { localStorage.setItem(OV_CYCLE_KEY, mode === 'payday' ? 'payday' : 'calendar'); } catch(e){}
-renderOverview();
+refreshOverviewPeriod();
+}
+function refreshOverviewPeriod(){
+renderOverviewSummary();
+if (reducedMotion()) return;
+var panels = document.querySelectorAll('.ov-hero-sub, #ov-cat-list, .ov-trends[open] .ov-surplus-cheer');
+Array.prototype.forEach.call(panels, function(panel){
+if (!panel.animate || !panel.getAnimations) return;
+// 连点时沿用正在入场的动画，避免卡片跳回到左端。
+if (panel.getAnimations().some(function(a){ return a.id === 'period-enter'; })) return;
+panel.animate([{opacity:.35, transform:'translateX(-24px)'}, {opacity:1, transform:'none'}],
+{id:'period-enter', duration:340, easing:'cubic-bezier(.22,1,.36,1)'});
+});
 }
 function ovGetPayday(){
 if (typeof cpGetDay === 'function') return cpGetDay();
@@ -1355,28 +1377,23 @@ var sel = document.getElementById('ov-payday-sel');
 var v = Math.min(31, Math.max(1, parseInt(sel && sel.value, 10) || 1));
 if (typeof cpSetDay === 'function') cpSetDay(v);
 else { try { localStorage.setItem('jizhang.cp.day', String(v)); } catch(e){} }
-ovSetCycleMode('payday');
+if (ovGetCycleMode() !== 'payday') ovSetCycleMode('payday');
+else if (v !== cur) refreshOverviewPeriod();
 return true;
 }, '保存');
 }
-function renderOverview(){
+function renderOverviewSummary(){
+stopRoll();
 ROLL_SLOTS.length = 0;
-renderInsights(); /* 洞察区属于资产页：只在看这一页时算 */
-renderDca();
-renderBackupBar();
-var bal = currentBalances();
-var n = netOf(bal);
+var n = netOf(currentBalances());
 var cycleMode = ovGetCycleMode(), isPayday = cycleMode === 'payday';
 var payday = ovGetPayday();
 var bounds = ovSpendPeriod();
 updateReimbBar(bounds);
 var m = isPayday ? ovRangeStats(bounds.from, bounds.to) : monthStats(thisMonth());
 var series = buildSeries();
-var calBtn = document.getElementById('ov-mode-cal');
-var payBtn = document.getElementById('ov-mode-pay');
+selectSegment(document.getElementById('ov-cycle-seg'), 'mode', cycleMode);
 var pdBtn = document.getElementById('ov-payday-btn');
-if (calBtn) calBtn.className = isPayday ? '' : 'on';
-if (payBtn) payBtn.className = isPayday ? 'on' : '';
 if (pdBtn){
 pdBtn.style.display = isPayday ? '' : 'none';
 if (isPayday) pdBtn.textContent = payday + '号起 · ' + bounds.label + ' ✎';
@@ -1387,8 +1404,6 @@ var balLab = document.getElementById('ov-hero-bal-lab');
 if (balLab) balLab.textContent = isPayday ? '本期结余' : '本月结余';
 var catCap = document.getElementById('ov-cat-cap');
 if (catCap) catCap.textContent = isPayday ? '本期支出构成' : '本月支出构成';
-if (calBtn) calBtn.setAttribute('aria-pressed', String(!isPayday));
-if (payBtn) payBtn.setAttribute('aria-pressed', String(isPayday));
 var prev = series.length >= 2 ? series[series.length-2].net : n.net;
 var delta = n.net - prev;
 var deltaText = series.length >= 2
@@ -1431,6 +1446,14 @@ metricCard('银行理财', moneyShort(wealthSum), wealthN + ' 个 · 挂卡不�
 metricCard('长期持有', moneyShort(holdSum), holdN + ' 个 · 不参与日常消费', null, rollIndex(holdSum)) +
 metricCard(isPayday ? '本期收入' : '本月收入', moneyShort(m.income),
 '工资 / 奖金 / 报销等', null, rollIndex(m.income));
+if (typeof renderPeriodComparison === 'function') renderPeriodComparison();
+}
+function renderOverview(){
+renderInsights();
+renderDca();
+renderBackupBar();
+renderOverviewSummary();
+var bal = currentBalances(), series = buildSeries();
 /* 折叠区里的图表在 display:none 下建实例拿不到尺寸，展开后必须重新量一次 */
 var fold = document.getElementById('ov-fold');
 if (fold && !fold.dataset.bound){
@@ -1784,9 +1807,7 @@ el.innerHTML = esc(acc.name) + ' 当前 ' + money(bal) +
 }
 function setTxType(t){
 txType = t;
-Array.prototype.forEach.call(document.querySelectorAll('#tx-kind button'), function(b){
-b.classList.toggle('on', b.dataset.type === t);
-});
+selectSegment(document.getElementById('tx-kind'), 'type', t);
 document.getElementById('f-cat').style.display = (t === 'transfer') ? 'none' : '';
 document.getElementById('f-to').style.display = (t === 'transfer') ? '' : 'none';
 var rb = document.getElementById('f-reimb');
@@ -2773,6 +2794,10 @@ return c.size;
 CHANGELOG 第一条的 v 必须等于当前版本（release.py 会校验），
 所以「版本号」和「这次改了什么」永远不会对不上；只写用户看得懂的改动。 */
 var CHANGELOG = [
+{v:'131', date:'2026-12-02', items:[
+'自然月与发薪周期恢复滑动选中效果，切换时收支和分类从左侧滑入，连续点按即时更新',
+'手机底部导航、记账类型和外观选择的选中背景可以平滑移动，支持系统的减弱动态效果设置'
+]},
 {v:'130', date:'2026-12-02', items:[
 '手机首页集中显示可花余额、支出和结余，常用记账项移到首屏，浅色与深色都可用',
 '支出分类按金额排列，点分类可看当前周期的流水；储蓄率和近七天走势可按需展开',
@@ -4607,10 +4632,13 @@ document.getElementById('nav').addEventListener('click', function(e){
 var btn = e.target.closest('button[data-tab]');
 if (!btn || btn.dataset.tab === activeTab) return;
 activeTab = btn.dataset.tab;
-Array.prototype.forEach.call(this.querySelectorAll('button'), function(b){
+var nav = this;
+Array.prototype.forEach.call(nav.querySelectorAll('button'), function(b, index){
 b.classList.toggle('active', b === btn);
-if (b === btn) b.setAttribute('aria-current', 'page');
-else b.removeAttribute('aria-current');
+if (b === btn){
+b.setAttribute('aria-current', 'page');
+nav.dataset.selected = index;
+} else b.removeAttribute('aria-current');
 });
 Array.prototype.forEach.call(document.querySelectorAll('section.tab'), function(s){
 s.classList.toggle('show', s.id === 'tab-' + activeTab);
@@ -5150,7 +5178,7 @@ else if (rt >= 0.8) out = ' · 总预算已用 ' + Math.round(rt * 100) + '%';
 }
 return out;
 }
-function renderHeroExtras(){
+function renderPeriodComparison(){
 var t0 = today();
 var cmp = document.getElementById('ov-hero-cmp');
 if (cmp){
@@ -5167,6 +5195,9 @@ cmp.innerHTML = privacyOn ? label + PRIVACY_MASK
 Math.abs(Math.round(pct * 10) / 10).toFixed(1) + '%</b>';
 } else cmp.innerHTML = '';
 }
+}
+function renderHeroExtras(){
+var t0 = today();
 var sp = document.getElementById('ov-spark');
 if (!sp) return;
 if (privacyOn){ sp.innerHTML = '<p class="spark-cap">隐私模式已隐藏近 7 天支出</p>'; return; }
@@ -5244,10 +5275,7 @@ renderAll();
 function renderThemeSeg(){
 var seg = document.getElementById('theme-seg');
 if (!seg || !seg.querySelectorAll) return;
-var m = themeMode();
-Array.prototype.forEach.call(seg.querySelectorAll('button'), function(b){
-b.classList.toggle('on', b.getAttribute('data-id') === m);
-});
+selectSegment(seg, 'id', themeMode());
 }
 try {
 if (window.matchMedia){
