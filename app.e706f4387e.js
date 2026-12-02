@@ -135,12 +135,18 @@ return null;
 }
 function kindOf(a){ return (TYPE_META[a.type] || TYPE_META.other).kind; }
 function roleOf(a){ return (TYPE_META[a.type] || TYPE_META.other).role; }
+function activeAccounts(){
+return db.accounts.filter(function(a){ return !a.archived; });
+}
+function archivedAccounts(){
+return db.accounts.filter(function(a){ return !!a.archived; });
+}
 function accountsByRole(role){
-return db.accounts.filter(function(a){ return roleOf(a) === role; });
+return db.accounts.filter(function(a){ return !a.archived && roleOf(a) === role; });
 }
 function sumRole(role){
 var bal = currentBalances(), s = 0;
-accountsByRole(role).forEach(function(a){ s += bal[a.id] || 0; });
+db.accounts.forEach(function(a){ if (roleOf(a) === role) s += bal[a.id] || 0; });
 return s;
 }
 /* ================= 计算层 ================= */
@@ -1509,6 +1515,7 @@ return '<tr class="acct-row" role="button" tabindex="0" data-act="acct-sheet" da
 '<td style="text-align:right;white-space:nowrap">' +
 '<button class="btn btn-sm" data-act="acct-revalue" data-id="' + esc(a.id) + '">更新余额</button> ' +
 '<button class="btn btn-sm" data-act="acct-transfer" data-id="' + esc(a.id) + '">转账</button> ' +
+'<button class="btn btn-sm" data-act="acct-archive" data-id="' + esc(a.id) + '">归档</button> ' +
 '<button class="btn btn-sm btn-danger" data-act="acct-delete" data-id="' + esc(a.id) + '">删除</button>' +
 '</td></tr>';
 }
@@ -1518,9 +1525,29 @@ var list = accountsByRole(role);
 if (!list.length) return;
 body += list.map(acctRow).join('');
 });
-document.getElementById('ov-accounts').innerHTML = db.accounts.length
+var arch = archivedAccounts();
+var archHtml = '';
+if (arch.length){
+archHtml = '<details class="arch-fold"><summary>已归档账户（' + arch.length + '）· 历史流水已保留</summary>' +
+'<div class="arch-list">' + arch.map(function(a){
+var b = bal[a.id] || 0;
+var meta = TYPE_META[a.type] || TYPE_META.other;
+return '<div class="arch-item">' +
+'<div class="arch-info"><strong>' + esc(a.name) + '</strong>' +
+'<span class="tag tag-off">' + meta.label + '</span>' +
+'<span class="muted small">' + money(b) + '</span></div>' +
+'<div class="arch-acts">' +
+'<button class="btn btn-sm" type="button" data-act="acct-unarchive" data-id="' + esc(a.id) + '">恢复</button>' +
+'<button class="btn btn-sm btn-danger" type="button" data-act="acct-delete" data-id="' + esc(a.id) + '">删除</button>' +
+'</div></div>';
+}).join('') + '</div></details>';
+}
+var activeList = activeAccounts();
+document.getElementById('ov-accounts').innerHTML =
+(activeList.length
 ? '<table><thead><tr><th>账户</th><th>类型</th><th class="num">当前余额</th><th style="text-align:right">操作</th></tr></thead><tbody>' + body + '</tbody></table>'
-: emptyBox('还没有账户，点击右上角「添加账户」开始');
+: (arch.length ? emptyBox('当前没有活跃账户，可在下方恢复已归档账户') : emptyBox('还没有账户，点击右上角「添加账户」开始'))) +
+archHtml;
 if (typeof renderOverviewExtras === 'function') renderOverviewExtras();
 }
 function renderSurplusCheer(m, cycleInfo){
@@ -1707,11 +1734,11 @@ toEl.innerHTML = acctOptionsHtml(ROLE_ORDER) || '<option value="">（先添加�
 if (prevTo) toEl.value = prevTo;
 /* 默认账户：优先保留当前选择，其次沿用上次用的，最后取第一个「日常可用」账户 */
 var keep = '';
-if (prev && accountById(prev) && allow.indexOf(roleOf(accountById(prev))) >= 0) keep = prev;
-else if (lastAccountId && accountById(lastAccountId) && allow.indexOf(roleOf(accountById(lastAccountId))) >= 0) keep = lastAccountId;
+if (prev && accountById(prev) && !accountById(prev).archived && allow.indexOf(roleOf(accountById(prev))) >= 0) keep = prev;
+else if (lastAccountId && accountById(lastAccountId) && !accountById(lastAccountId).archived && allow.indexOf(roleOf(accountById(lastAccountId))) >= 0) keep = lastAccountId;
 if (keep) acctEl.value = keep;
 if (!acctEl.value){
-var d = accountsByRole('daily')[0] || db.accounts[0];
+var d = accountsByRole('daily')[0] || activeAccounts()[0];
 if (d) acctEl.value = d.id;
 }
 /* 转账：转入账户不能与转出相同 */
@@ -1875,7 +1902,7 @@ if (acct){
 var keepA = acct.value;
 acct.innerHTML = '<option value="">全部账户</option>' +
 db.accounts.map(function(a){
-return '<option value="' + esc(a.id) + '">' + esc(a.name) + '</option>';
+return '<option value="' + esc(a.id) + '">' + esc(a.name) + (a.archived ? '（已归档）' : '') + '</option>';
 }).join('');
 acct.value = keepA;
 if (!acct.value) acct.value = '';
@@ -2757,6 +2784,10 @@ return c.size;
 CHANGELOG 第一条的 v 必须等于当前版本（release.py 会校验），
 所以「版本号」和「这次改了什么」永远不会对不上；只写用户看得懂的改动。 */
 var CHANGELOG = [
+{v:'125', date:'2026-12-02', items:[
+'新增账户「归档 / 停用」功能：余额清零不再使用的账户可归档隐藏（不再出现在活跃列表和记账下拉框中），但历史流水、转账余额、统计图表与备份导入导出 100% 完整保留，随时可一键恢复',
+'在删除有流水的账户时增加「改为归档（保留流水）」快捷引导，避免误删历史账单'
+]},
 {v:'124', date:'2026-12-02', items:[
 '修复下拉选择框点击/聚焦时自定义箭头异常平铺的问题'
 ]},
@@ -3558,9 +3589,9 @@ return '<option value="' + c + '"' + (c === sel ? ' selected' : '') + '>' + c + 
 }).join('');
 }
 function acctOptions(sel){
-return db.accounts.map(function(a){
+return db.accounts.filter(function(a){ return !a.archived || a.id === sel; }).map(function(a){
 return '<option value="' + a.id + '"' + (a.id === sel ? ' selected' : '') + '>' +
-esc(a.name) + '</option>';
+esc(a.name) + (a.archived ? '（已归档）' : '') + '</option>';
 }).join('');
 }
 function openTxModal(id){
@@ -4143,8 +4174,9 @@ if (!r.changed) alert('余额没有变化，无需调整。');
 });
 }
 function openTransferModal(fromId){
-if (db.accounts.length < 2){ alert('至少需要两个账户才能转账。'); return; }
-var opts = db.accounts.filter(function(a){ return a.id !== fromId; })
+var targets = activeAccounts().filter(function(a){ return a.id !== fromId; });
+if (!targets.length){ alert('至少需要两个活跃账户才能转账。'); return; }
+var opts = targets
 .map(function(a){ return '<option value="' + a.id + '">' + esc(a.name) + '</option>'; }).join('');
 var fromName = accountById(fromId) ? accountById(fromId).name : '';
 openModal('账户间转账',
@@ -4189,10 +4221,37 @@ var body =
 '<span>账户间转账<br><small>从该账户划转资金，不影响收支统计</small></span><span>›</span></button>' +
 '<button type="button" class="act-btn" data-act="acct-edit" data-id="' + esc(a.id) + '">' +
 '<span>编辑账户信息<br><small>修改名称、分类、建账起点或备注</small></span><span>›</span></button>' +
+(a.archived
+? '<button type="button" class="act-btn" data-act="acct-unarchive" data-id="' + esc(a.id) + '">' +
+'<span>恢复为活跃账户<br><small>重新在账户列表和记账选项中显示</small></span><span>›</span></button>'
+: '<button type="button" class="act-btn" data-act="acct-archive" data-id="' + esc(a.id) + '">' +
+'<span>归档 / 停用账户<br><small>隐藏不用的账户，历史流水与转账全部保留</small></span><span>›</span></button>') +
 '<button type="button" class="act-btn danger" data-act="acct-delete" data-id="' + esc(a.id) + '">' +
-'<span>删除账户<br><small>连同关联流水与规则一并清理</small></span><span>›</span></button>' +
+'<span>彻底删除账户<br><small>连同关联流水与规则一并清理（不可恢复）</small></span><span>›</span></button>' +
 '</div>';
 openModal(a.name, body, function(){ return true; }, '关闭', true, 'btn');
+}
+async function archiveAccount(id){
+var a = accountById(id); if (!a) return;
+try {
+await api('/api/accounts/' + id, {method:'PUT', body:{archived:true}});
+closeModal();
+await reload();
+if (typeof showUndoToast === 'function'){
+showUndoToast('已归档「' + a.name + '」，历史流水已保留', async function(){
+await api('/api/accounts/' + id, {method:'PUT', body:{archived:false}});
+await reload();
+});
+}
+} catch(e){ alert.error(e.message); }
+}
+async function unarchiveAccount(id){
+var a = accountById(id); if (!a) return;
+try {
+await api('/api/accounts/' + id, {method:'PUT', body:{archived:false}});
+closeModal();
+await reload();
+} catch(e){ alert.error(e.message); }
 }
 async function delAccount(id){
 var a = accountById(id); if (!a) return;
@@ -4228,8 +4287,12 @@ if (ruleN){
 body += '<div class="muted">引用它的定投 / 固定支出规则 ' + ruleN + ' 条也会一并删除。</div>';
 }
 body += '<div class="note">此操作不可撤销。建议先导出一份备份再删。</div>' +
-'<button class="btn btn-sm" type="button" style="align-self:flex-start" ' +
-'onclick="exportJSON()">先导出备份</button>';
+'<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+(txs.length && !a.archived
+? '<button class="btn btn-sm btn-primary" type="button" data-act="acct-archive" data-id="' + esc(a.id) + '">改为归档（保留流水）</button>'
+: '') +
+'<button class="btn btn-sm" type="button" onclick="exportJSON()">先导出备份</button>' +
+'</div>';
 openModal('删除账户', body, async function(){
 try {
 await api('/api/accounts/' + id, {method:'DELETE'});
@@ -4457,6 +4520,8 @@ var ACTIONS = {
 'acct-edit': openEditAccountModal,
 'acct-revalue': openRevalueModal,
 'acct-transfer': openTransferModal,
+'acct-archive': archiveAccount,
+'acct-unarchive': unarchiveAccount,
 'acct-delete': delAccount,
 'tx-edit': openTxModal,
 'tx-delete': delTx,

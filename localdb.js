@@ -257,6 +257,7 @@
       readAll('skips')
     ]).then(function (r) {
       var accounts = r[0].sort(function (a, b) { return (a._seq || 0) - (b._seq || 0); });
+      accounts.forEach(function (a) { a.archived = !!a.archived; });
       var txs = r[1].sort(function (a, b) {
         if (a.date !== b.date) return a.date < b.date ? -1 : 1;
         return (a._seq || 0) - (b._seq || 0);
@@ -362,6 +363,7 @@
       }
       if ('initial_date' in d) next.initial_date = checkDate(d.initial_date);
       if ('note' in d) next.note = clip(d.note, 100);
+      if ('archived' in d) next.archived = !!d.archived;
       if (next.type !== WEALTH_TYPE) next.parentAccountId = '';
       return write([{ op: 'put', store: 'accounts', value: next }]).then(function () { return { ok: true }; });
     });
@@ -741,7 +743,7 @@
         op: 'put', store: 'accounts', value: {
           id: aid, name: clip(a.name, 50) || '未命名账户', type: typ,
           initial_balance: bal, initial_date: idate,
-          note: clip(a.note, 100), parentAccountId: '', _seq: ++order,
+          note: clip(a.note, 100), parentAccountId: '', archived: !!a.archived, _seq: ++order,
           created_at: new Date().toISOString()
         }
       });
