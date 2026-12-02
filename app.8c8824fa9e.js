@@ -64,8 +64,7 @@ if (selected) group.dataset.selected = index;
 function buildNav(){
 var nav = document.getElementById('nav');
 if (!nav) return;
-nav.innerHTML = TABS.map(function(t, index){
-if (t.id === activeTab) nav.dataset.selected = index;
+nav.innerHTML = TABS.map(function(t){
 return '<button data-tab="' + t.id + '"' +
 (t.id === activeTab ? ' class="active" aria-current="page"' : '') + '>' + (TAB_ICONS[t.id] || '') +
 '<span>' + t.label + '</span></button>';
@@ -2794,6 +2793,9 @@ return c.size;
 CHANGELOG 第一条的 v 必须等于当前版本（release.py 会校验），
 所以「版本号」和「这次改了什么」永远不会对不上；只写用户看得懂的改动。 */
 var CHANGELOG = [
+{v:'132', date:'2026-12-02', items:[
+'底部导航点按后立即高亮并切换页面，首页初次打开和切换统计周期时仍有卡片入场动效'
+]},
 {v:'131', date:'2026-12-02', items:[
 '自然月与发薪周期恢复滑动选中效果，切换时收支和分类从左侧滑入，连续点按即时更新',
 '手机底部导航、记账类型和外观选择的选中背景可以平滑移动，支持系统的减弱动态效果设置'
@@ -4631,14 +4633,20 @@ runAction(el);
 document.getElementById('nav').addEventListener('click', function(e){
 var btn = e.target.closest('button[data-tab]');
 if (!btn || btn.dataset.tab === activeTab) return;
+if (activeTab === 'overview'){
+var overview = document.getElementById('tab-overview');
+overview.removeAttribute('data-initial-entry');
+if (overview.getAnimations){
+overview.getAnimations({subtree:true}).forEach(function(animation){
+if (animation.id === 'period-enter') animation.cancel();
+});
+}
+}
 activeTab = btn.dataset.tab;
-var nav = this;
-Array.prototype.forEach.call(nav.querySelectorAll('button'), function(b, index){
+Array.prototype.forEach.call(this.querySelectorAll('button'), function(b){
 b.classList.toggle('active', b === btn);
-if (b === btn){
-b.setAttribute('aria-current', 'page');
-nav.dataset.selected = index;
-} else b.removeAttribute('aria-current');
+if (b === btn) b.setAttribute('aria-current', 'page');
+else b.removeAttribute('aria-current');
 });
 Array.prototype.forEach.call(document.querySelectorAll('section.tab'), function(s){
 s.classList.toggle('show', s.id === 'tab-' + activeTab);
