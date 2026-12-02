@@ -48,13 +48,13 @@
 
   function checkDate(v) {
     var s = String(v == null ? '' : v).trim();
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) throw new Error('日期格式应为 YYYY-MM-DD');
+    if (!/^\d{4}-\d{1,2}-\d{1,2}$/.test(s)) throw new Error('日期格式应为 YYYY-MM-DD');
     var p = s.split('-');
     var d = new Date(Date.UTC(+p[0], +p[1] - 1, +p[2]));
     if (d.getUTCFullYear() !== +p[0] || d.getUTCMonth() !== +p[1] - 1 || d.getUTCDate() !== +p[2]) {
       throw new Error('日期格式应为 YYYY-MM-DD');
     }
-    return s;
+    return ymd(+p[0], +p[1], +p[2]);
   }
 
   function checkAmount(v, allowNegative) {
@@ -251,7 +251,7 @@
 
   /* ---------- 组装一份完整数据 ---------- */
 
-  function snapshot() {
+  function snapshot(asOf) {
     return Promise.all([
       readAll('accounts'), readAll('transactions'), readAll('dca'), readAll('fixed'),
       readAll('skips')
@@ -282,7 +282,7 @@
       bumpSeq(txs);
       return {
         accounts: accounts, transactions: txs, dca: dca, fixed: fixed,
-        autoTransactions: buildAuto(dca, fixed, accounts, todayStr(), skips),
+        autoTransactions: buildAuto(dca, fixed, accounts, asOf || todayStr(), skips),
         skips: skips
       };
     });
@@ -294,7 +294,7 @@
     var acc = null;
     for (var i = 0; i < accounts.length; i++) if (accounts[i].id === aid) { acc = accounts[i]; break; }
     if (!acc) throw new Error('账户不存在');
-    var bal = Number(acc.initial_balance) || 0;
+    var bal = !acc.initial_date || acc.initial_date <= asOf ? Number(acc.initial_balance) || 0 : 0;
     txs.forEach(function (t) {
       if (t.date > asOf) return;
       var a = Number(t.amount) || 0;
@@ -506,14 +506,13 @@
   function revalue(d) {
     var aid = clip(d.account_id, 40);
     var date = checkDate(d.date || todayStr());
-    /* 差额按「截至今天」的余额算，写到未来日期当天不生效，下次会重复生成同额调整 */
     if (date > todayStr()) date = todayStr();
     var target = Number(d.value);
     if (!isFinite(target) || Math.abs(target) > MAX_AMOUNT) throw new Error('市值超出允许范围');
     target = Math.round(target * 100) / 100;
 
-    return snapshot().then(function (snap) {
-      var curBal = balanceOf(snap.accounts, snap.transactions, snap.autoTransactions, aid, todayStr());
+    return snapshot(date).then(function (snap) {
+      var curBal = balanceOf(snap.accounts, snap.transactions, snap.autoTransactions, aid, date);
       var delta = Math.round((target - curBal) * 100) / 100;
       if (Math.abs(delta) < 0.005) return { changed: false, balance: curBal, delta: 0 };
       var row = {
@@ -717,13 +716,46 @@
     return Math.round(n * 100) / 100;
   }
 
+  function convertLegacyBackup(d) {
+    var latest = new Map(), net = new Map();
+    (d.snapshots || []).forEach(function (s) {
+      var id = s.accountId || s.account_id, date = checkDate(s.date), amount = safeMoney(s.value);
+      if (!isFinite(amount)) throw new Error('旧快照余额无效');
+      if (!latest.has(id) || latest.get(id).initial_date <= date) {
+        latest.set(id, {initial_balance: amount, initial_date: date});
+      }
+    });
+    (d.flows || []).forEach(function (flow) {
+      var id = flow.accountId || flow.account_id, amount = safeMoney(flow.amount);
+      if (!isFinite(amount)) throw new Error('旧资金流水金额无效');
+      net.set(id, (net.get(id) || 0) + (flow.dir && flow.dir !== 'in' ? -amount : amount));
+    });
+    return Object.assign({}, d, {
+      accounts: d.accounts.map(function (a) {
+        var opening = latest.get(a.id);
+        if (!opening && net.has(a.id)) opening = {initial_balance: net.get(a.id), initial_date: todayStr()};
+        return Object.assign({}, a, opening);
+      }),
+      transactions: (d.expenses || []).map(function (e) {
+        return {id: e.id, type: 'expense', accountId: '', date: e.date, amount: e.amount,
+          category: e.category || '其他', note: e.note, legacyUnassigned: true};
+      })
+    });
+  }
+
   /* 导入：与 replace_all 同语义——整体替换，不是合并。
    * 清空与写入放在同一个事务里：中途任何一步失败，整个事务回滚，原数据原样保留。 */
   function replaceAll(d) {
-    d = d || {};
-    var accounts = Array.isArray(d.accounts) ? d.accounts : [];
-    var txs = Array.isArray(d.transactions) ? d.transactions : [];
-    var ids = {};
+    var collections = ['transactions', 'snapshots', 'flows', 'expenses', 'dca', 'fixed', 'skips'];
+    if (!d || !Array.isArray(d.accounts) ||
+        !['transactions', 'snapshots', 'flows', 'expenses'].some(function (k) { return k in d; }) ||
+        collections.some(function (k) { return k in d && !Array.isArray(d[k]); })) {
+      throw new Error('无法识别账本备份格式');
+    }
+    if (!d.transactions) d = convertLegacyBackup(d);
+    var accounts = d.accounts, txs = d.transactions;
+    var ids = Object.create(null);
+    var parents = new Map();
     var accOps = [];
     var order = 0;
 
@@ -732,9 +764,10 @@
       var oldId = clip(a.id, 40);
       var aid = oldId || newId();
       if (ids[aid]) aid = newId();
-      ids[aid] = 1;
       var typ = normalizeType(a.type);
       if (!ACCOUNT_TYPES[typ]) typ = 'other';
+      ids[aid] = typ;
+      if (typ === WEALTH_TYPE) parents.set(aid, clip(a.parentAccountId || a.parent_account_id, 40));
       var bal = safeMoney(a.initial_balance);
       if (bal !== bal) bal = 0;
       var idate = '';
@@ -749,13 +782,18 @@
       });
     });
 
+    accOps.forEach(function (op) {
+      var parent = parents.get(op.value.id);
+      if (parent && PARENT_TYPES[ids[parent]]) op.value.parentAccountId = parent;
+    });
+
     var txOps = [];
     txs.forEach(function (t) {
       if (!t || typeof t !== 'object' || !TX_TYPES[t.type]) return;
       var aid = t.accountId || t.account_id || '';
       var toAid = t.toAccountId || t.to_account_id || '';
-      /* 四种类型都必须挂在存在的账户上，否则成了「找不到主人」的钱 */
-      if (!aid || !ids[aid]) return;
+      var legacyExpense = t.type === 'expense' && !aid && t.legacyUnassigned === true;
+      if (!ids[aid] && !legacyExpense) return;
       if (t.type === 'transfer') {
         if (!toAid || !ids[toAid] || toAid === aid) return;
       } else {
@@ -776,6 +814,7 @@
           _seq: ++order, created_at: new Date().toISOString()
         }
       });
+      if (legacyExpense) txOps[txOps.length - 1].value.legacyUnassigned = true;
     });
 
     /* 配置版本一并恢复：换手机搬家时定投/固定支出不该丢 */
@@ -785,7 +824,7 @@
       var f = v.fromId || v.from_id, t = v.toId || v.to_id;
       if (!ids[f] || !ids[t] || f === t) return;
       var amt = safeMoney(v.amount);
-      if (!(amt > 0)) return;
+      if (!isFinite(amt) || amt < 0) return;
       var eff;
       try { eff = checkDate(v.effectiveFrom || v.effective_from); } catch (e) { return; }
       cfgOps.push({
@@ -800,7 +839,7 @@
       var aid = v.accountId || v.account_id;
       if (!ids[aid]) return;
       var amt = safeMoney(v.amount);
-      if (!(amt > 0)) return;
+      if (!isFinite(amt) || amt < 0) return;
       var eff;
       try { eff = checkDate(v.effectiveFrom || v.effective_from); } catch (e) { return; }
       var cat = clip(v.category, 20) || '其他';
