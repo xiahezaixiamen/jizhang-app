@@ -517,6 +517,14 @@ if (activeTab !== 'overview'){
 var g = document.getElementById('insight-grid');
 if (g) g.innerHTML = '';
 }
+if (privacyOn){
+var watchDetail = document.getElementById('modal-mask').spendCategory;
+if (watchDetail && watchDetail.periods){
+closeModal();
+document.getElementById('modal-body').textContent = '';
+}
+if (activeTab !== 'analysis') document.getElementById('mb-watch-summary').textContent = '';
+}
 if (wasHidden && !privacyOn) rollMetrics();
 }
 document.getElementById('privacy-btn').addEventListener('click', togglePrivacy);
@@ -1365,11 +1373,24 @@ if (privacyOn) return;
 var bounds = ovSpendPeriod();
 showSpendCategory({kind:'category', key:cat, from:bounds.from, to:bounds.to > today() ? today() : bounds.to, limit:120});
 }
-function spendCategoryBody(ctx){
+function spendCategoryList(ctx){
 var rows = spendIn(ctx.from, ctx.to).filter(function(t){ return (t.category || '其他') === ctx.key; })
 .sort(function(a,b){ return b.date.localeCompare(a.date); });
-return '<div class="insight-detail spend-detail"><p class="note">' + ctx.from + ' 至 ' + ctx.to +
-' · ' + rows.length + ' 笔 · ' + money(spendTotal(rows)) + '</p>' + insRecordRows(rows, ctx.limit, true) + '</div>';
+return '<p class="note">' + ctx.from + ' 至 ' + ctx.to +
+' · ' + rows.length + ' 笔 · ' + money(spendTotal(rows)) + '</p>' + insRecordRows(rows, ctx.limit, true);
+}
+function spendCategoryBody(ctx){
+var periods = '';
+if (ctx.periods){
+periods = '<div class="seg switch-track mb-watch-periods" data-selected="' + (ctx.from === ctx.periods[0].from ? 0 : 1) +
+'" role="group" aria-label="对照月份">' + ctx.periods.map(function(p, i){
+var selected = p.from === ctx.from;
+return '<button type="button" class="' + (selected ? 'on' : '') + '" aria-pressed="' + selected +
+'" data-act="mb-watch-period" data-id="' + i + '">' + (i ? '上期' : '本期') + ' · ' + (+p.from.slice(5,7)) + '月</button>';
+}).join('') + '</div>';
+}
+return '<div class="insight-detail spend-detail">' + periods + '<div class="spend-category-list">' +
+spendCategoryList(ctx) + '</div></div>';
 }
 function showSpendCategory(ctx){
 if (privacyOn) return;
@@ -2822,6 +2843,9 @@ return c.size;
 CHANGELOG 第一条的 v 必须等于当前版本（release.py 会校验），
 所以「版本号」和「这次改了什么」永远不会对不上；只写用户看得懂的改动。 */
 var CHANGELOG = [
+{v:'137', date:'2026-12-03', items:[
+'月度账单可关注一个支出分类，查看环比百分比、实际差额和连续下降月数，点开即可对照两个月的明细'
+]},
 {v:'136', date:'2026-12-03', items:[
 '快速记账分类支持从按钮上直接左右拖动，轻点选中分类',
 '打开总览即可点右下角加号记一笔'
@@ -5632,6 +5656,73 @@ return false;
 }, '记一笔报销入账');
 }
 var mbMonth = '';
+var MB_WATCH_KEY = 'jz_mb_watch_category', mbWatchCat = lsGet(MB_WATCH_KEY) || '';
+function mbWatchPeriods(month, date){
+var day = +date.slice(8);
+var partial = month === monthKey(date) && day < daysInMonth(month);
+return [month, monthShift(month, -1)].map(function(ym){
+var last = daysInMonth(ym);
+var end = partial ? Math.min(day, last) : last;
+return {from:ym + '-01', to:ym + '-' + String(end).padStart(2, '0'), partial:partial};
+});
+}
+function mbWatchTrend(month, category, date){
+var periods = mbWatchPeriods(month, date), partial = periods[0].partial;
+var sums = new Map(), prevMonth = monthShift(month, -1);
+statTx().forEach(function(t){
+if (t.type !== 'expense' || t.date > periods[0].to) return;
+if (partial && t.date.slice(8) > date.slice(8)) return;
+var ym = monthKey(t.date), cents = sums.get(ym) || 0;
+if ((t.category || '其他') === category) cents += Math.round(t.amount * 100);
+sums.set(ym, cents);
+});
+var streak = 0, cursor = month, prev = prevMonth;
+while (sums.has(cursor) && sums.has(prev) && sums.get(cursor) < sums.get(prev)){
+streak++;
+cursor = prev;
+prev = monthShift(cursor, -1);
+}
+return {partial:partial, current:sums.get(month), previous:sums.get(prevMonth), streak:streak};
+}
+function mbWatchMessage(trend){
+var cur = trend.current, prev = trend.previous;
+var when = trend.partial ? '上月同期' : '上月';
+if (cur === undefined) return {title:'本期暂无支出记录'};
+if (prev === undefined) return {title:when + '暂无支出记录', sub:'本期该分类已记 ' + money(cur / 100)};
+if (!prev && !cur) return {title:'两期均未记入这个分类的支出'};
+if (!prev) return {title:'本期新增 ' + money(cur / 100), sub:when + '该分类支出为零'};
+if (cur === prev) return {title:'与' + when + '持平', rate:'0%', sub:'两期均为 ' + money(cur / 100)};
+var diff = Math.abs(cur - prev), down = cur < prev;
+var pct = diff / prev * 100, rounded = Math.round(pct * 10) / 10;
+var rate = rounded === 0 ? '<0.1%' : (down && cur > 0 && rounded === 100 ? '>99.9%' : rounded + '%');
+var verb = down ? '少花' : '多花';
+var sub = verb + ' ' + money(diff / 100);
+if (trend.streak >= 2) sub += ' · 连续 ' + trend.streak + ' 个月' + (trend.partial ? '同期' : '') + '下降';
+return {title:'比' + when + verb, rate:rate, sub:sub, down:down};
+}
+function renderMbWatch(){
+var select = document.getElementById('mb-watch-cat'), box = document.getElementById('mb-watch-summary');
+var cats = new Set(EX_CATS);
+if (!privacyOn){
+Object.values(monthIndex()).forEach(function(m){ Object.keys(m.byCat).forEach(function(c){ cats.add(c); }); });
+}
+if (mbWatchCat) cats.add(mbWatchCat);
+select.innerHTML = '<option value="">' + (mbWatchCat ? '取消关注' : '选择分类') + '</option>' +
+Array.from(cats, function(c){ return '<option value="' + esc(c) + '">' + esc(c) + '</option>'; }).join('');
+select.value = mbWatchCat;
+if (!mbWatchCat){ box.innerHTML = ''; return; }
+if (privacyOn){ box.innerHTML = '<p class="mb-watch-private">显示金额后可查看分类变化</p>'; return; }
+var msg = mbWatchMessage(mbWatchTrend(mbMonth, mbWatchCat, today()));
+box.innerHTML = '<button type="button" class="mb-watch-result' + (msg.down ? ' is-down' : '') + '" data-act="mb-watch-detail">' +
+'<span class="mb-watch-line">' + esc(msg.title) + (msg.rate ? ' <strong>' + esc(msg.rate) + '</strong>' : '') + '</span>' +
+(msg.sub ? '<span class="mb-watch-sub">' + esc(msg.sub) + '</span>' : '') +
+'<span class="mb-watch-link">对照明细 ›</span></button>';
+}
+document.getElementById('mb-watch-cat').addEventListener('change', function(){
+mbWatchCat = this.value;
+lsSet(MB_WATCH_KEY, mbWatchCat || null);
+renderMbWatch();
+});
 function renderMonthlyBill(){
 var body = document.getElementById('mb-body');
 var ymEl = document.getElementById('mb-ym');
@@ -5641,6 +5732,7 @@ var curM = thisMonth();
 if (!mbMonth || mbMonth > curM) mbMonth = curM;
 if (ymEl) ymEl.textContent = (+mbMonth.slice(0, 4)) + '年' + (+mbMonth.slice(5, 7)) + '月';
 if (nextBtn) nextBtn.disabled = mbMonth >= curM;
+renderMbWatch();
 var m = monthStats(mbMonth);
 var pm = monthStats(monthShift(mbMonth, -1));
 if (!m.income && !m.expense){
@@ -6173,6 +6265,23 @@ renderWishlist();
 ACTIONS['reimb-list'] = function(){ openReimbModal(); };
 ACTIONS['mb-prev'] = function(){ mbShift(-1); };
 ACTIONS['mb-next'] = function(){ mbShift(1); };
+ACTIONS['mb-watch-detail'] = function(){
+if (privacyOn || !mbWatchCat) return;
+var periods = mbWatchPeriods(mbMonth, today());
+showSpendCategory({kind:'category', key:mbWatchCat, periods:periods,
+from:periods[0].from, to:periods[0].to, limit:120});
+};
+ACTIONS['mb-watch-period'] = function(id, button){
+var ctx = ledPopupCtx();
+if (privacyOn || !ctx || !ctx.periods || (id !== '0' && id !== '1')) return;
+var p = ctx.periods[+id];
+if (p.from === ctx.from) return;
+ctx.from = p.from; ctx.to = p.to; ctx.limit = 120;
+var box = document.getElementById('modal-body');
+selectSegment(button.parentNode, 'id', id);
+box.querySelector('.spend-category-list').innerHTML = spendCategoryList(ctx);
+box.scrollTop = 0;
+};
 ACTIONS['hm-day'] = function(id, el){
 var d = el ? el.getAttribute('data-date') : '';
 if (d && typeof ledOpenDay === 'function') ledOpenDay(d);
