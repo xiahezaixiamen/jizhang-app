@@ -3011,6 +3011,9 @@ return c.size;
 CHANGELOG 第一条的 v 必须等于当前版本（release.py 会校验），
 所以「版本号」和「这次改了什么」永远不会对不上；只写用户看得懂的改动。 */
 var CHANGELOG = [
+{v:'158', date:'2026-12-03', items:[
+'修复心愿单展开与收起动画末尾卡片跳动、抖动及内容闪烁的问题'
+]},
 {v:'157', date:'2026-12-03', items:[
 '升级本期账单 AI 解读为可视化数据复盘面板：新增核心 KPI 3 格卡片、预算执行仪表条、SVG 支出结构环形图、大额支出 Top 3、变动最大分类对比柱条及结构化三段复盘卡片',
 '优化心愿单展开与收起动效：新增平滑下拉与渐显过渡动画，支持中途点击无缝反向切换'
@@ -6798,70 +6801,79 @@ function reducedMotion(){
 try { return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches); }
 catch(e){ return false; }
 }
-function borderY(){
+function boxHeight(el){
+if (el && el.getBoundingClientRect){
+var h = el.getBoundingClientRect().height;
+if (h > 0) return h;
+}
+return (el && el.offsetHeight) || 0;
+}
+function extraY(){
 try {
 var cs = getComputedStyle(details);
-return (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0);
+return (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0) +
+(parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
 } catch(e){ return 0; }
 }
 function clearAnims(){
-if (cardAnim){ try { cardAnim.cancel(); } catch(e){} cardAnim = null; }
-if (bodyAnim){ try { bodyAnim.cancel(); } catch(e){} bodyAnim = null; }
-}
-function finish(isOpen){
+var ca = cardAnim, ba = bodyAnim;
 cardAnim = null;
 bodyAnim = null;
+if (ca){ try { ca.cancel(); } catch(e){} }
+if (ba){ try { ba.cancel(); } catch(e){} }
+}
+function finish(isOpen){
 state = '';
 details.open = isOpen;
 details.classList.remove('is-closing');
 details.classList.remove('is-animating');
+clearAnims();
 }
 summary.addEventListener('click', function(e){
 if (reducedMotion() || typeof details.animate !== 'function') return;
 e.preventDefault();
-var ease = 'cubic-bezier(0.22, 1, 0.36, 1)';
-var bY = borderY();
+var ease = 'cubic-bezier(0.25, 0.8, 0.25, 1)';
 var wantOpen = state === 'closing' || (!state && !details.open);
 if (wantOpen){
-var curH = details.offsetHeight;
+var curH = boxHeight(details);
 clearAnims();
 details.classList.remove('is-closing');
-details.classList.add('is-animating');
 details.open = true;
-var startH = curH || (summary.offsetHeight + bY);
-var endH = summary.offsetHeight + body.offsetHeight + bY;
-if (endH <= startH){ finish(true); return; }
+var endH = boxHeight(details);
+var startH = curH || (boxHeight(summary) + extraY());
+if (endH <= startH + 0.5){ finish(true); return; }
 state = 'expanding';
+details.classList.add('is-animating');
 var anim = details.animate(
 [{height: startH + 'px'}, {height: endH + 'px'}],
-{duration: 340, easing: ease}
+{duration: 300, easing: ease, fill: 'forwards'}
 );
 cardAnim = anim;
 if (typeof body.animate === 'function'){
 bodyAnim = body.animate(
-[{opacity: 0, transform: 'translateY(-8px)'}, {opacity: 1, transform: 'translateY(0)'}],
-{duration: 300, easing: ease}
+[{opacity: 0}, {opacity: 1}],
+{duration: 280, easing: ease, fill: 'forwards'}
 );
 }
 anim.onfinish = function(){ if (cardAnim === anim) finish(true); };
 anim.oncancel = function(){ if (cardAnim === anim) state = ''; };
 } else {
-var fromH = details.offsetHeight;
+var fromH = boxHeight(details);
 clearAnims();
-var toH = summary.offsetHeight + bY;
-if (fromH <= toH){ finish(false); return; }
+var toH = boxHeight(summary) + extraY();
+if (fromH <= toH + 0.5){ finish(false); return; }
 state = 'closing';
 details.classList.add('is-animating');
 details.classList.add('is-closing');
 var closeAnim = details.animate(
 [{height: fromH + 'px'}, {height: toH + 'px'}],
-{duration: 280, easing: ease}
+{duration: 260, easing: ease, fill: 'forwards'}
 );
 cardAnim = closeAnim;
 if (typeof body.animate === 'function'){
 bodyAnim = body.animate(
-[{opacity: 1, transform: 'translateY(0)'}, {opacity: 0, transform: 'translateY(-6px)'}],
-{duration: 220, easing: ease}
+[{opacity: 1}, {opacity: 0}],
+{duration: 240, easing: ease, fill: 'forwards'}
 );
 }
 closeAnim.onfinish = function(){ if (cardAnim === closeAnim) finish(false); };
