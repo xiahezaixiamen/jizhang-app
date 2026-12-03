@@ -184,7 +184,7 @@ excludeReimb 只是本地显示口径：打开时被标记「公司报销」的�
 var REIMB_KEY = 'jz_exclude_reimb';
 var excludeReimb = false;
 try { excludeReimb = localStorage.getItem(REIMB_KEY) === '1'; } catch(e){}
-function invalidateStats(){ _cache.statTx = null; _cache.months = null; }
+function invalidateStats(){ _cache.statTx = null; _cache.months = null; _cache.periods = null; _cache.ns90 = null; }
 function setExcludeReimb(v){
 excludeReimb = !!v;
 try { localStorage.setItem(REIMB_KEY, excludeReimb ? '1' : '0'); } catch(e){}
@@ -304,8 +304,9 @@ function monthKey(d){ return d.slice(0,7); }
 30 个月份的收支，逐月全表扫描等于把同一份数据扫 30 遍。 */
 function monthIndex(){
 var c = cache();
-if (c.months) return c.months;
 var t0 = today(), idx = {};
+if (c.months && c.monthDate === t0) return c.months;
+c.monthDate = t0;
 /* 自动固定支出计入收支统计；定投是 transfer，天然不会被统计。
 总开关打开时，被标记「公司报销」的流水在这里被整体剔除（含分类构成）。
 未来日期的记录尚未生效，与余额、周期统计保持同一口径，这里统一排除。 */
@@ -328,15 +329,6 @@ return idx;
 function monthStats(month){
 return monthIndex()[month] || {income:0, expense:0, count:0, byCat:{}, balance:0};
 }
-function lastMonths(n){
-var out = [], d = new Date(), y = d.getFullYear(), m = d.getMonth();
-for (var i = n-1; i >= 0; i--){
-var mm = m - i, yy = y;
-while (mm < 0){ mm += 12; yy -= 1; }
-out.push(yy + '-' + String(mm+1).padStart(2,'0'));
-}
-return out;
-}
 /* 共用发薪周期边界与区间统计：总览页「发薪周期」与分析页「自定义周期」共用，避免两处逻辑漂移 */
 function calcAnchorDate(y, m, day){
 while (m < 0){ m += 12; y -= 1; }
@@ -347,20 +339,59 @@ function fmtISODate(d){
 return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') +
 '-' + String(d.getDate()).padStart(2, '0');
 }
-function calcCycleBounds(day, offset, inclusiveEnd){
-var d = new Date();
-var anchor = calcAnchorDate(d.getFullYear(), d.getMonth(), day);
-var k = (d >= anchor ? 0 : -1) + (offset || 0);
-var start = calcAnchorDate(d.getFullYear(), d.getMonth() + k, day);
-var nextStart = calcAnchorDate(d.getFullYear(), d.getMonth() + k + 1, day);
-var end = inclusiveEnd
-? new Date(nextStart.getFullYear(), nextStart.getMonth(), nextStart.getDate() - 1)
-: nextStart;
-var from = fmtISODate(start), to = fmtISODate(end);
-return {
-from: from, to: to,
-label: from.slice(5).replace('-', '/') + '–' + to.slice(5).replace('-', '/')
-};
+// 账期键取起点所在的公历月份，短月的起止分别从原发薪日计算。
+function periodDay(){
+return ovGetCycleMode() === 'payday' ? ovGetPayday() : 1;
+}
+function periodKey(date, day){
+date = date || today();
+day = day || periodDay();
+var ym = monthKey(date);
+if (day === 1 || +date.slice(8) >= Math.min(day, daysInMonth(ym))) return ym;
+return monthShift(ym, -1);
+}
+function periodBounds(key, day){
+day = day || periodDay();
+key = key || periodKey(today(), day);
+var y = +key.slice(0,4), m = +key.slice(5) - 1;
+var from = fmtISODate(calcAnchorDate(y, m, day));
+var to = shiftDate(fmtISODate(calcAnchorDate(y, m + 1, day)), -1);
+var crossYear = from.slice(0,4) !== to.slice(0,4);
+var label = (crossYear ? from : from.slice(5)).replace(/-/g,'/') + '–' +
+(crossYear ? to : to.slice(5)).replace(/-/g,'/');
+return {from:from, to:to, label:label};
+}
+function periodComparison(key, date){
+var cur = periodBounds(key), prev = periodBounds(monthShift(key,-1));
+var partial = date >= cur.from && date < cur.to;
+if (partial){
+var cutoff = shiftDate(prev.from, daysBetween(cur.from,date));
+cur.to = date;
+if (cutoff < prev.to) prev.to = cutoff;
+}
+cur.partial = prev.partial = partial;
+return [cur, prev];
+}
+function periodStats(key){
+if (periodDay() === 1) return monthStats(key);
+var b = periodBounds(key), c = cache();
+var id = b.from + '/' + b.to + '/' + today();
+if (!c.periods) c.periods = new Map();
+if (!c.periods.has(id)) c.periods.set(id,calcRangeStats(b.from,b.to));
+return c.periods.get(id);
+}
+function recentPeriodKeys(n){
+var current = periodKey(), keys = [];
+for (var i = 1 - n; i <= 0; i++) keys.push(monthShift(current,i));
+return keys;
+}
+function periodTitle(key){
+if (ovGetCycleMode() === 'calendar') return +key.slice(0,4) + '年 ' + +key.slice(5) + '月';
+var b = periodBounds(key);
+return b.from.slice(0,4) === b.to.slice(0,4) ? b.from.slice(0,4) + '年 ' + b.label : b.label;
+}
+function periodAxisLabel(key){
+return ovGetCycleMode() === 'payday' ? periodBounds(key).label : key.slice(5) + '月';
 }
 function calcRangeStats(from, to, opts){
 var detail = !!(opts && opts.detail);
@@ -851,6 +882,14 @@ if (prev) prev.destroy();
 /* 重绘（切页签、记完一笔后刷新）不再重放生长动画：数据没变却整片重新长一遍很跳。
 首次绘制仍然带动画；Chart.js 建实例时会缓存动画配置，所以必须在构造前改。 */
 if (prev && cfg.options && cfg.options.animation === undefined) cfg.options.animation = false;
+if (privacyOn){
+cfg = {type:cfg.type, data:{labels:[],datasets:[]}, options:{
+responsive:true, maintainAspectRatio:false, animation:false,
+scales:{x:{display:false},y:{display:false}},
+plugins:{legend:{display:false}, tooltip:{enabled:false},
+title:{display:true,position:'top',text:'隐私模式已隐藏图表',color:cssv('--muted','#666')}}
+}};
+}
 charts[id] = new Chart(el, cfg);
 }
 function baseOpts(extra){
@@ -991,11 +1030,9 @@ function insHead(title, note){
 return '<div class="insight-detail"><div class="note">' + note + '</div>' + title + '</div>';
 }
 function buildInsights(){
-var t0 = today(), ym = thisMonth(), day = +t0.slice(8,10);
-var curFrom = ym + '-01', curTo = t0;
-var pm = monthShift(ym, -1);
-var pDay = Math.min(day, daysInMonth(pm));
-var prevFrom = pm + '-01', prevTo = pm + '-' + String(pDay).padStart(2,'0');
+var t0 = today(), windows = periodComparison(periodKey(t0),t0);
+var curFrom = windows[0].from, curTo = windows[0].to;
+var prevFrom = windows[1].from, prevTo = windows[1].to;
 var d30From = shiftDate(t0, -29);
 /* 三段时间窗共用一次 statTx 扫描，避免 spendIn 各过滤一遍全量流水。
 口径与 spendIn 完全一致：只算已发生（<=今天）的支出。 */
@@ -1033,8 +1070,8 @@ else { manWDCount++; manWDTotal += a; }
 var none = cur.length === 0;
 var hasPrev = prev.length > 0 && prevTotal > 0;
 var out = [];
-var scope = '本月 ' + curFrom.slice(5) + ' ~ ' + curTo.slice(5) +
-'；对比上月同期 ' + prevFrom.slice(5) + ' ~ ' + prevTo.slice(5) +
+var scope = '本期 ' + curFrom + ' ~ ' + curTo +
+'；对比上期同期 ' + prevFrom + ' ~ ' + prevTo +
 '。金额含规则自动支出，笔数与笔均仅统计手动记录；未来日期不计入。';
 /* 合并两期分类，供环比与增幅使用 */
 var catMap = {};
@@ -1052,10 +1089,10 @@ var topList = top ? cur.filter(function(x){ return (x.category||'其他') === to
 out.push({
 lab:'最大花销分类',
 val: none ? insNA() : insText(esc(top.cat)),
-foot: none ? '本月至今 · 含自动支出'
+foot: none ? '本期至今 · 含自动支出'
 : insPct(curTotal > 0 ? top.amount/curTotal*100 : 0) + ' · ' + money(top.amount),
 title:'最大花销分类' + (none ? '' : ' · ' + (privacyOn ? PRIVACY_MASK : esc(top.cat))),
-body: none ? insEmpty('本月至今还没有支出记录') :
+body: none ? insEmpty('本期至今还没有支出记录') :
 insHead('', scope) +
 insTable([{t:'分类'},{t:'金额',num:true},{t:'占比',num:true},{t:'笔数',num:true}],
 [[insText(esc(top.cat)), money(top.amount),
@@ -1069,10 +1106,10 @@ var top3sum = top3.reduce(function(s,c){ return s + c.amount; }, 0);
 out.push({
 lab:'前三分类集中度',
 val: none ? insNA() : insPct(curTotal > 0 ? top3sum/curTotal*100 : 0),
-foot: none ? '本月至今' : insText(top3.map(function(c){ return c.cat; }).join(' / ')),
+foot: none ? '本期至今' : insText(top3.map(function(c){ return c.cat; }).join(' / ')),
 title:'前三分类集中度',
-body: none ? insEmpty('本月至今还没有支出记录') :
-insHead('', '占比越高说明支出越集中在少数几类；分母为本月至今总支出（含自动）。') +
+body: none ? insEmpty('本期至今还没有支出记录') :
+insHead('', '占比越高说明支出越集中在少数几类；分母为本期至今总支出（含自动）。') +
 insTable([{t:'分类'},{t:'金额',num:true},{t:'占比',num:true},{t:'笔数',num:true}],
 top3.map(function(c){
 return [insText(esc(c.cat)), money(c.amount),
@@ -1081,16 +1118,16 @@ insCount(curCatCount[c.cat] || 0)];
 })),
 empty: none
 });
-/* 3 · 本月至今 vs 上月同期 */
+/* 3 · 本期至今 vs 上期同期 */
 var diff = curTotal - prevTotal;
 var rate = hasPrev ? diff/prevTotal*100 : 0;
 out.push({
-lab:'本月至今 vs 上月同期',
+lab:'本期至今 vs 上期同期',
 val: !hasPrev || none ? insNA() : insRate(rate),
 foot: '本期 ' + money(curTotal) + ' · 上期 ' + money(prevTotal),
-title:'本月至今 vs 上月同期',
-body: !hasPrev ? insEmpty('上月同期没有支出记录，暂时无法对比') :
-insHead('', '按相同日序对齐（本月 1 号~今天 vs 上月 1 号~' + pDay + ' 号），避免当月未过完造成的低估。') +
+title:'本期至今 vs 上期同期',
+body: !hasPrev ? insEmpty('上期同期没有支出记录，暂时无法对比') :
+insHead('', scope) +
 insTable([{t:'分类'},{t:'本期',num:true},{t:'上期',num:true},{t:'差额',num:true}],
 cmp.map(function(c){
 return [insText(esc(c.k)), money(c.cur), money(c.prev),
@@ -1112,9 +1149,9 @@ var cfg = !fr.length ? '未设置固定支出规则'
 out.push({
 lab:'自动支出占比',
 val: none ? insNA() : insPct(curTotal > 0 ? autoSum/curTotal*100 : 0),
-foot: none ? '本月至今' : '自动 ' + money(autoSum) + ' / 共 ' + money(curTotal),
+foot: none ? '本期至今' : '自动 ' + money(autoSum) + ' / 共 ' + money(curTotal),
 title:'自动支出占比',
-body: none ? insEmpty('本月至今还没有支出记录') :
+body: none ? insEmpty('本期至今还没有支出记录') :
 insHead('', '自动支出由「固定支出规则」按日历派生（每天 / 工作日 / 每月固定日），不写入流水表；它会主导笔数与频次，所以笔均类指标只看手动记录。') +
 insTable([{t:'来源'},{t:'金额',num:true},{t:'笔数',num:true},{t:'占比',num:true}], [
 ['规则自动', money(autoSum), insCount(curAuto.length), insPct(curTotal>0 ? autoSum/curTotal*100 : 0)],
@@ -1133,7 +1170,7 @@ lab:'笔均支出 · 仅手动',
 val: !curMan.length ? insNA() : money(avg),
 foot: insCount(curMan.length) + ' · 不含规则生成',
 title:'笔均支出 · 仅手动',
-body: !curMan.length ? insEmpty('本月至今还没有手动支出记录') :
+body: !curMan.length ? insEmpty('本期至今还没有手动支出记录') :
 insHead('', '中位数比均值更抗偶发大额；两者差距大说明有少数特别大的一笔。') +
 insTable([{t:'统计量'},{t:'数值',num:true}], [
 ['手动支出总额', money(manTotal)],
@@ -1168,7 +1205,7 @@ empty: !d30.length
 out.push({
 lab:'手动支出笔数',
 val: curMan.length ? insCount(curMan.length) : insNA(),
-foot: '本月至今 · 不含规则生成',
+foot: '本期至今 · 不含规则生成',
 title:'手动支出笔数',
 body: insHead('', '只数手动记录；规则自动支出按日历每天一笔，计入笔数会让它失去意义。') +
 insTable([{t:'分类'},{t:'笔数',num:true},{t:'金额',num:true}],
@@ -1183,9 +1220,9 @@ var mx = sorted[0];
 out.push({
 lab:'最大单笔支出',
 val: !mx ? insNA() : money(mx.amount),
-foot: !mx ? '本月至今' : insText(esc(mx.category || '其他') + ' · ' + mx.date.slice(5)),
+foot: !mx ? '本期至今' : insText(esc(mx.category || '其他') + ' · ' + mx.date.slice(5)),
 title:'最大单笔支出',
-body: !mx ? insEmpty('本月至今还没有支出记录') :
+body: !mx ? insEmpty('本期至今还没有支出记录') :
 insHead('', '偶发大额不等于异常；这里只按金额排序，不做统计离群判定。') +
 insTable([{t:'项目'},{t:'数值',num:true}], [
 ['日期', insText(mx.date)],
@@ -1204,10 +1241,10 @@ var fast = hasPrev ? cmp.filter(function(c){ return c.d > 0; })[0] : null;
 out.push({
 lab:'涨得最快的分类',
 val: !fast ? insNA() : insText(esc(fast.k)),
-foot: !fast ? '需上月同期数据'
+foot: !fast ? '需上期同期数据'
 : '+' + money(fast.d) + (fast.prev > 0 ? ' · ' + insRate(fast.d/fast.prev*100) : ''),
 title:'涨得最快的分类 · 环比',
-body: !hasPrev ? insEmpty('上月同期没有支出记录，暂时无法对比') :
+body: !hasPrev ? insEmpty('上期同期没有支出记录，暂时无法对比') :
 insHead('', '按金额差额排序（不是百分比），避免小额基数放大成失真的高增幅；上期金额很小的分类会标注「基数小」。') +
 insTable([{t:'分类'},{t:'本期',num:true},{t:'上期',num:true},{t:'差额',num:true},{t:'增幅',num:true}],
 cmp.map(function(c){
@@ -1238,8 +1275,8 @@ val: (!curMan.length || mult === null) ? insNA()
 : insText((Math.round(mult*10)/10).toFixed(1) + ' 倍'),
 foot: '周末 ' + money(avgWE) + ' / 工作日 ' + money(avgWD),
 title:'周末 / 工作日日均 · 仅手动',
-body: (!curMan.length || wd === 0 || we === 0) ? insEmpty('本月至今的工作日或周末还没有完整样本') :
-insHead('', '日均按本月至今实际的工作日/周末天数计算；只统计手动记录，避免规则自动支出按日历生成造成系统性偏差。') +
+body: (!curMan.length || wd === 0 || we === 0) ? insEmpty('本期至今的工作日或周末还没有完整样本') :
+insHead('', '日均按本期至今实际的工作日/周末天数计算；只统计手动记录，避免规则自动支出按日历生成造成系统性偏差。') +
 insTable([{t:'类型'},{t:'天数',num:true},{t:'笔数',num:true},{t:'总额',num:true},{t:'日均',num:true}], [
 ['工作日', insText(wd + ' 天'), insCount(manWDCount), money(manWDTotal), money(avgWD)],
 ['周末', insText(we + ' 天'), insCount(manWECount), money(manWETotal), money(avgWE)]
@@ -1251,7 +1288,7 @@ return out;
 var INSIGHT_CACHE = [];
 /* 按语义分组；用指标名匹配，避免依赖 buildInsights() 的 push 顺序 */
 var INSIGHT_GROUPS = [
-{name:'本月总览', labs:['最大花销分类','前三分类集中度','本月至今 vs 上月同期','自动支出占比']},
+{name:'本期总览', labs:['最大花销分类','前三分类集中度','本期至今 vs 上期同期','自动支出占比']},
 {name:'笔数与笔均', labs:['笔均支出 · 仅手动','手动支出笔数','最大单笔支出']},
 {name:'趋势与结构', labs:['近 30 天支出','涨得最快的分类','周末 / 工作日日均']}
 ];
@@ -1292,7 +1329,7 @@ html += '<details class="insight-group" id="ins-group-' + i + '"><summary>' + g.
 });
 box.innerHTML = html;
 var scope = document.getElementById('insight-scope');
-if (scope) scope.textContent = '本月至今 · 含自动支出 · 截至今天';
+if (scope) scope.textContent = '本期至今 · 含自动支出 · 截至今天';
 bindInsightDots();
 }
 function bindInsightDots(){
@@ -1323,8 +1360,44 @@ if (mode === ovGetCycleMode()) return;
 try { localStorage.setItem(OV_CYCLE_KEY, mode === 'payday' ? 'payday' : 'calendar'); } catch(e){}
 refreshOverviewPeriod();
 }
+var displayedPeriodDay, billReferenceDate = '', ledgerReferenceDate = '';
+function syncPeriodControls(){
+var mode = ovGetCycleMode(), day = periodDay(), date = today();
+var input = document.getElementById('led-month');
+if (displayedPeriodDay && day !== displayedPeriodDay){
+function referenceDate(key, selected){
+if (!key) return date;
+var old = periodBounds(key,displayedPeriodDay);
+var anchor = selected && selected >= old.from && selected <= old.to ? selected :
+date >= old.from && date <= old.to ? date : old.from;
+return anchor;
+}
+ledgerReferenceDate = referenceDate(input.value,ledSelDate || ledgerReferenceDate);
+input.value = periodKey(ledgerReferenceDate,day);
+billReferenceDate = referenceDate(mbMonth,billReferenceDate);
+mbMonth = periodKey(billReferenceDate,day);
+var cpFrom = document.getElementById('cp-from').value;
+if (cpAutoRange && cpFrom) cpSetPeriod(periodKey(referenceDate(monthKey(cpFrom)),day));
+ledShown = LED_PAGE;
+}
+displayedPeriodDay = day;
+var bar = document.getElementById('period-toolbar');
+bar.hidden = ['ledger','analysis','salary'].indexOf(activeTab) < 0;
+selectSegment(document.getElementById('period-seg'),'mode',mode);
+var edit = document.getElementById('period-payday');
+edit.hidden = mode === 'calendar';
+edit.textContent = day + '号起 · ' + periodBounds().label + ' ✎';
+document.getElementById('cp-day').value = String(ovGetPayday());
+}
 function refreshOverviewPeriod(){
+if (activeTab !== 'overview'){ renderCurrent(); return; }
+syncPeriodControls();
+var view = captureViewState();
 renderOverviewSummary();
+renderDca();
+renderBudget();
+renderInsights();
+restoreViewState(view);
 if (reducedMotion()) return;
 var panels = document.querySelectorAll('.ov-hero-sub, #ov-cat-list, .ov-trends[open] .ov-saving-cards');
 Array.prototype.forEach.call(panels, function(panel){
@@ -1343,15 +1416,8 @@ if (v >= 1 && v <= 31) return v;
 } catch(e){}
 return 1;
 }
-function ovCycleBounds(day, offset){
-return calcCycleBounds(day, offset, true);
-}
 function ovSpendPeriod(){
-return ovGetCycleMode() === 'payday' ? ovCycleBounds(ovGetPayday(), 0)
-: {from:thisMonth() + '-01', to:today(), label:thisMonth()};
-}
-function ovRangeStats(from, to){
-return calcRangeStats(from, to);
+return periodBounds();
 }
 function renderSpendRanking(stats){
 var list = document.getElementById('ov-cat-list'), total = document.getElementById('ov-cat-total');
@@ -1388,10 +1454,10 @@ function spendCategoryBody(ctx){
 var periods = '';
 if (ctx.periods){
 periods = '<div class="seg switch-track mb-watch-periods" data-selected="' + (ctx.from === ctx.periods[0].from ? 0 : 1) +
-'" role="group" aria-label="对照月份">' + ctx.periods.map(function(p, i){
+'" role="group" aria-label="对照账期">' + ctx.periods.map(function(p, i){
 var selected = p.from === ctx.from;
 return '<button type="button" class="' + (selected ? 'on' : '') + '" aria-pressed="' + selected +
-'" data-act="mb-watch-period" data-id="' + i + '">' + (i ? '上期' : '本期') + ' · ' + (+p.from.slice(5,7)) + '月</button>';
+'" data-act="mb-watch-period" data-id="' + i + '">' + (i ? '上期' : '本期') + ' · ' + (ovGetCycleMode() === 'calendar' ? (+p.from.slice(5,7)) + '月' : p.from.slice(5) + ' 起') + '</button>';
 }).join('') + '</div>';
 }
 return '<div class="insight-detail spend-detail">' + periods + '<div class="spend-category-list">' +
@@ -1412,7 +1478,7 @@ var body =
 '<select id="ov-payday-sel">' + opts + '</select>' +
 '</div>' +
 '<p class="muted" style="font-size:12px;margin:8px 0 0;line-height:1.5">' +
-'开启「发薪周期」后，总览收支、结余率及历史对比将按「发薪日 → 下月发薪日前一天」统计；小月无 31 号时自动顺延至当月最后一天，并与「分析 → 自定义周期」共用此发薪日。' +
+'四个页面共用此发薪日。每期从发薪日开始，到下个月发薪日前一天结束。短月取当月最后一天。' +
 '</p>';
 openModal('设置发薪日', body, function(){
 var sel = document.getElementById('ov-payday-sel');
@@ -1432,7 +1498,7 @@ var cycleMode = ovGetCycleMode(), isPayday = cycleMode === 'payday';
 var payday = ovGetPayday();
 var bounds = ovSpendPeriod();
 updateReimbBar(bounds);
-var m = isPayday ? ovRangeStats(bounds.from, bounds.to) : monthStats(thisMonth());
+var m = periodStats(periodKey());
 var series = buildSeries();
 selectSegment(document.getElementById('ov-cycle-seg'), 'mode', cycleMode);
 var pdBtn = document.getElementById('ov-payday-btn');
@@ -1710,12 +1776,10 @@ el.innerHTML =
 return;
 }
 /* 历史近 6 个周期/自然月有收支记录的区间，用于纵向自我对比 */
-var ym = thisMonth();
+var key = periodKey();
 var hist = [];
 for (var i = 1; i <= 6; i++){
-var st = isPayday
-? (function(){ var b = ovCycleBounds(cycleInfo.day, -i); return ovRangeStats(b.from, b.to); })()
-: monthStats(monthShift(ym, -i));
+var st = periodStats(monthShift(key,-i));
 if (st.income > 0.005 || st.expense > 0.005) hist.push(st.balance);
 }
 var n3 = Math.min(3, hist.length);
@@ -1807,15 +1871,15 @@ var body =
 '<p><b>1. 什么是 50/30/20 国际储蓄准则？</b><br>' +
 '这是个人理财中广泛使用的收支分配基准：将税后收入的 <b>50%</b> 用于房租、吃饭等必需开销，<b>30%</b> 用于娱乐、购物等弹性消费，<b>至少 20% 存下来作为结余</b>。</p>' +
 '<p><b>2. 储蓄率怎么算？</b><br>' +
-'储蓄率 = <code>本月结余 ÷ 本月收入</code>（若本月暂未记入收入，则按「算薪」页设置的月薪估算）。</p>' +
+'储蓄率 = <code>本期结余 ÷ 本期收入</code>（若本期暂未记入收入，则按「算薪」页设置的月薪估算）。</p>' +
 '<ul>' +
 '<li><b>≥ 35%（高自律）：</b>达到 FIRE 级高储蓄水平，抗风险与攒钱速度极快。</li>' +
 '<li><b>20% – 34%（已达标）：</b>跑赢 20% 国际健康储蓄线，财务状态健康。</li>' +
 '<li><b>10% – 19%（稳步积累）：</b>保持正向储蓄，系统会提示距离 20% 健康线还差多少。</li>' +
-'<li><b>0% – 9%（守住正结余）：</b>本月没有超支，继续控制弹性支出即可提升。</li>' +
+'<li><b>0% – 9%（守住正结余）：</b>本期没有超支，继续控制弹性支出即可提升。</li>' +
 '</ul>' +
 '<p><b>3. 为什么要和自己的历史比？</b><br>' +
-'每个人的收入与城市开销不同，和网上的“同龄人平均”对比意义不大。系统会自动对比你<b>近 3 个月的平均结余</b>和<b>近 6 个月最高纪录</b>，只要比过去的自己多存一点，就是实打实的进步。</p>' +
+'每个人的收入与城市开销不同，和网上的“同龄人平均”对比意义不大。系统会自动对比你<b>近 3 期的平均结余</b>和<b>近 6 期最高纪录</b>，只要比过去的自己多存一点，就是实打实的进步。</p>' +
 '</div>';
 if (typeof openModal === 'function'){
 openModal('月度结余评估说明', body, function(){ return true; }, '知道了', true);
@@ -1928,8 +1992,8 @@ var ledCalMonth = '', ledSelDate = '', ledCalInit = false, ledViewAll = false;
 var ledCalDirty = true;
 function ledPad2(n){ return n < 10 ? '0' + n : String(n); }
 function ledEnsureSel(month){
-if (ledSelDate && monthKey(ledSelDate) !== month)
-ledSelDate = (month === thisMonth()) ? today() : month + '-01';
+if (ledSelDate && periodKey(ledSelDate) !== month)
+ledSelDate = (month === periodKey()) ? today() : periodBounds(month).from;
 }
 function ledMore(){
 ledShown += LED_PAGE;
@@ -1940,18 +2004,26 @@ function renderLedger(){
 ledCalDirty = true;
 ROLL_SLOTS.length = 0;
 renderFixed();
-var month = document.getElementById('led-month').value || thisMonth();
+var month = document.getElementById('led-month').value || periodKey();
 if (ledMonth !== month){ ledMonth = month; ledShown = LED_PAGE; }
 if (!ledCalInit){ ledCalInit = true; ledSelDate = today(); }
 ledCalMonth = month;
 ledEnsureSel(month);
-var m = monthStats(month);
+var b = periodBounds(month), m = periodStats(month);
+var payday = ovGetCycleMode() === 'payday', word = payday ? '本期' : '本月';
+var through = b.to < today() ? b.to : today();
+var elapsed = Math.max(0, daysBetween(b.from,through) + 1);
+var average = elapsed ? m.expense / elapsed : 0;
+ledEl('led-period-range').textContent = payday ? '所选账期 ' + periodTitle(month) : '';
+ledEl('led-scope-period').textContent = word;
+var allBtn = document.querySelector('[data-act="led-all"]');
+if (allBtn) allBtn.textContent = word + '明细';
 document.getElementById('led-metrics').innerHTML =
-metricCard('本月支出', moneyShort(m.expense), m.count + ' 笔记录', null, rollIndex(m.expense)) +
-metricCard('本月收入', moneyShort(m.income), '工资、奖金等', null, rollIndex(m.income)) +
-metricCard('本月结余', moneyShort(m.balance), privacyOn ? '—' : (m.balance >= 0 ? '有结余' : '超支'),
+metricCard(word + '支出', moneyShort(m.expense), m.count + ' 笔记录', null, rollIndex(m.expense)) +
+metricCard(word + '收入', moneyShort(m.income), '工资、奖金等', null, rollIndex(m.income)) +
+metricCard(word + '结余', moneyShort(m.balance), privacyOn ? '—' : (m.balance >= 0 ? '有结余' : '超支'),
 privacyOn ? '' : (m.balance >= 0 ? 'green' : 'red'), rollIndex(m.balance)) +
-metricCard('日均支出', moneyShort(m.expense / 30), '按 30 天估算', null, rollIndex(m.expense / 30));
+metricCard('日均支出', moneyShort(average), '按已过 ' + elapsed + ' 天计算', null, rollIndex(average));
 /* 支出构成 */
 var cats = Object.keys(m.byCat).sort(function(x,y){ return m.byCat[y] - m.byCat[x]; });
 if (cats.length){
@@ -1975,13 +2047,13 @@ draw('c-led-cat', {type:'doughnut', data:{labels:['暂无支出'], datasets:[{da
 options:{responsive:true, maintainAspectRatio:false, cutout:'62%', plugins:{legend:{display:false}, tooltip:{enabled:false}}}});
 }
 /* 近 6 个月收支 */
-var months = lastMonths(6);
-var incs = months.map(function(mm){ return monthStats(mm).income; });
-var exps = months.map(function(mm){ return monthStats(mm).expense; });
+var months = recentPeriodKeys(6);
+var incs = months.map(function(mm){ return periodStats(mm).income; });
+var exps = months.map(function(mm){ return periodStats(mm).expense; });
 draw('c-led-month', {
 type: 'bar',
 data: {
-labels: months.map(function(mm){ return mm.slice(5) + '月'; }),
+labels: months.map(periodAxisLabel),
 datasets: [
 {label:'支出', data: exps, backgroundColor:cssv('--red','#ff3b30'), maxBarThickness:18, borderRadius:4},
 {label:'收入', data: incs, backgroundColor:cssv('--green','#34c759'), maxBarThickness:18, borderRadius:4}
@@ -2057,8 +2129,11 @@ scope: scope ? (scope.value || 'month') : 'month'
 function ledHasFilter(f){
 return !!(f.q || f.cat || f.acct || f.min != null || f.max != null || f.scope === 'all');
 }
-function ledMatch(t, f, month){
-if (f.scope !== 'all' && monthKey(t.date) !== month) return false;
+function ledMatch(t, f, month, bounds){
+if (f.scope !== 'all'){
+bounds = bounds || periodBounds(month);
+if (t.date < bounds.from || t.date > bounds.to) return false;
+}
 if (f.cat === '__transfer'){
 if (t.type !== 'transfer') return false;
 } else if (f.cat && (t.type === 'transfer' || t.category !== f.cat)){
@@ -2159,20 +2234,19 @@ return allTx().filter(function(t){ return t.date === iso; });
 function renderLedCalendar(month, dayAll){
 var title = ledEl('led-cal-title'), grid = ledEl('led-cal-grid');
 if (!title || !grid) return;
-var y = +month.slice(0, 4), m = +month.slice(5, 7);
-if (!y || !m) return;
-title.textContent = y + '年 ' + m + '月';
-var first = new Date(y, m - 1, 1).getDay();
-var days = new Date(y, m, 0).getDate();
-var t0 = today(), html = '', i;
-for (i = 0; i < first; i++) html += '<span class="led-cal-cell blank"></span>';
-for (var d = 1; d <= days; d++){
-var iso = month + '-' + ledPad2(d);
+var bounds = periodBounds(month);
+title.textContent = periodTitle(month);
+var first = new Date(bounds.from + 'T00:00:00').getDay();
+var t0 = today(), html = '';
+for (var i = 0; i < first; i++) html += '<span class="led-cal-cell blank"></span>';
+for (var iso = bounds.from; iso <= bounds.to; iso = shiftDate(iso,1)){
+var d = +iso.slice(8);
+var dayLabel = d === 1 && iso !== bounds.from ? (+iso.slice(5,7)) + '/1' : d;
 var s = dayAll[iso];
 var has = !!s;
 var net = has ? ledNetOf(s) : 0;
 /* 只看汇总净额：同日 -20 与 +15 合计 -5 → 绿；-20 与 +100 合计 +80 → 红 */
-var tone = has ? ledNetTone(net) : 'flat';
+var tone = has && !privacyOn && iso <= t0 ? ledNetTone(net) : 'flat';
 var future = iso > t0;
 var cls = 'led-cal-cell';
 if (tone === 'out') cls += ' has-out';
@@ -2187,7 +2261,7 @@ var ariaNet = !has || future ? '0.00'
 : (privacyOn ? '金额已隐藏' : ((net >= 0 ? '+' : '−') + Math.abs(net).toFixed(2)));
 html += '<button type="button" class="' + cls + '" data-act="led-day" data-date="' + iso +
 '" aria-label="' + iso + (iso === t0 ? ' 今天' : '') + ' 净额 ' + ariaNet + '">' +
-'<span class="d">' + d + '</span>' +
+'<span class="d">' + dayLabel + '</span>' +
 (v ? '<span class="v' + vCls + '">' + v + '</span>' : '') +
 (iso === t0 ? '<span class="today-dot"></span>' : '') + '</button>';
 }
@@ -2206,7 +2280,7 @@ ledCalDirty = false;
 function ledDayBody(iso){
 var list = ledDayRows(iso);
 var s = ledDaySumAll()[iso] || {expense: 0, income: 0, transfer: 0};
-var net = ledNetOf(s), tone = ledNetTone(net);
+var net = ledNetOf(s), tone = privacyOn ? 'flat' : ledNetTone(net);
 var body = '';
 if (list.length){
 body += '<div class="muted" style="font-size:11.5px;margin:0 0 6px">' +
@@ -2284,7 +2358,8 @@ if (mask) mask.dataset.day = iso;
 /* 整月弹窗：和单日弹窗同一套交互（点记录可编辑、点「删」删除）。
 日历上的月份名与「本月明细」按钮都走这里 —— 整月流水不再铺到日历下方。 */
 function ledMonthRows(month){
-return allTx().filter(function(t){ return String(t.date).slice(0, 7) === month; })
+var b = periodBounds(month);
+return allTx().filter(function(t){ return t.date >= b.from && t.date <= b.to; })
 .sort(function(x, y){ return x.date < y.date ? 1 : (x.date > y.date ? -1 : 0); });
 }
 function ledMonthBody(month){
@@ -2295,6 +2370,9 @@ var d = daySum[t.date] || (daySum[t.date] = {expense: 0, income: 0});
 if (t.type === 'expense'){ tot.expense += t.amount; d.expense += t.amount; }
 else if (t.type === 'income'){ tot.income += t.amount; d.income += t.amount; }
 else tot.transfer++;
+});
+rows.forEach(function(t){
+var d = daySum[t.date];
 if (t.date !== lastDate){
 lastDate = t.date;
 var ps = [];
@@ -2305,13 +2383,13 @@ lines += '<div class="led-day"><span>' + esc(ledDateCn(t.date) + ' ' + ledWeekda
 }
 lines += ledRowHtml(t);
 });
-var net = tot.income - tot.expense, tone = ledNetTone(net);
+var net = tot.income - tot.expense, tone = privacyOn ? 'flat' : ledNetTone(net);
 var netTxt = privacyOn ? PRIVACY_MASK : ((net >= 0 ? '+' : '−') + num(Math.abs(net)));
 var body = rows.length
 ? '<div class="muted" style="font-size:11.5px;margin:0 0 6px">' +
 '点击记录可编辑或删除；带「自动」标签的记录点击可排除当天。</div>' +
 '<div class="day-lines">' + lines + '</div>'
-: '<div class="day-empty">这个月还没有记录。</div>';
+: '<div class="day-empty">这期还没有记录。</div>';
 body += '<div class="day-sum">' +
 '<span><span class="lbl">支出</span> −' + money(tot.expense) + '</span>' +
 '<span><span class="lbl">收入</span> +' + money(tot.income) + '</span>' +
@@ -2320,12 +2398,12 @@ body += '<div class="day-sum">' +
 (tot.transfer ? '<span class="lbl">另有转账 ' + tot.transfer + ' 笔，不计入合计</span>' : '') +
 '</div>';
 return {
-title: (+month.slice(0, 4)) + '年 ' + (+month.slice(5, 7)) + '月 · 本月明细',
+title: periodTitle(month) + (ovGetCycleMode() === 'payday' ? ' · 本期明细' : ' · 本月明细'),
 body: body
 };
 }
 function ledOpenMonth(month){
-var m = month || ledCalMonth || thisMonth();
+var m = month || ledCalMonth || periodKey();
 var x = ledMonthBody(m);
 openModal(x.title, x.body, function(){ return true; }, '关闭', true);
 var mask = document.getElementById('modal-mask');
@@ -2350,14 +2428,15 @@ box.scrollTop = top;
 function ledDayEdit(id){ ledPopupEdit(id); }
 /* 列表独立渲染：改筛选条件或切换日期时只重画列表与日历，不重建指标卡和两张图表 */
 function ledFilteredRows(month, f){
-var c = cache(), key = JSON.stringify([month, f]);
+var c = cache(), bounds = periodBounds(month), key = JSON.stringify([bounds.from,bounds.to,f]);
 if (c.ledgerFilter && c.ledgerFilter.key === key) return c.ledgerFilter;
 var badRange = f.min != null && f.max != null && f.min > f.max;
-var rows = badRange ? [] : allTx().filter(function(t){ return ledMatch(t, f, month); });
+var rows = badRange ? [] : allTx().filter(function(t){ return ledMatch(t, f, month, bounds); });
 rows.sort(function(x, y){ return x.date < y.date ? 1 : (x.date > y.date ? -1 : 0); });
 var result = {key:key, rows:rows, daySum:{}, withYear:ledSpansYears(rows),
-badRange:badRange, expense:0, income:0, transfers:0};
+badRange:badRange, hasReimb:false, expense:0, income:0, transfers:0};
 rows.forEach(function(t){
+if (t.reimbursable) result.hasReimb = true;
 var d = result.daySum[t.date] || (result.daySum[t.date] = {expense:0, income:0});
 if (t.type === 'expense'){ d.expense += t.amount; result.expense += t.amount; }
 else if (t.type === 'income'){ d.income += t.amount; result.income += t.amount; }
@@ -2369,7 +2448,7 @@ return result;
 var ledRenderedResult = null, ledRenderedCount = 0;
 function renderLedList(append){
 var monthEl = ledEl('led-month');
-var month = (monthEl && monthEl.value) || thisMonth();
+var month = (monthEl && monthEl.value) || periodKey();
 var f = ledReadFilters(), result = ledFilteredRows(month, f), rows = result.rows;
 var rangeError = ledEl('led-range-error');
 if (rangeError) rangeError.textContent = result.badRange ? '最低金额不能高于最高金额' : '';
@@ -2408,11 +2487,11 @@ if (!viewRows.length){
 if (result.badRange)
 emptyTxt = '请调整金额区间后再查看明细。';
 else if (!ledViewAll)
-emptyTxt = '点日历上的某一天看当天明细，点月份名或「本月明细」弹窗查看整月。';
+emptyTxt = '点日期查看当天流水，点账期名称可弹窗查看整期明细。';
 else if (ledHasFilter(f))
 emptyTxt = '没有符合条件的记录，放宽条件或点「清空筛选」试试。';
 else
-emptyTxt = '这个月还没有记录';
+emptyTxt = '这期还没有记录';
 }
 if (start) box.insertAdjacentHTML('beforeend', html);
 else box.innerHTML = viewRows.length ? html : emptyBox(emptyTxt);
@@ -2426,23 +2505,24 @@ if (moreBtn && viewRows.length > ledShown) moreBtn.textContent = '显示更多�
 var dt = ledEl('led-day-title');
 if (dt){
 dt.innerHTML = ledViewAll
-? '<strong>' + (f.scope === 'all' ? '全部时间明细' : '全月明细') + '</strong>' +
+? '<strong>' + (f.scope === 'all' ? '全部时间明细' : (ovGetCycleMode() === 'payday' ? '本期明细' : '全月明细')) + '</strong>' +
 (result.badRange ? '' : '<span>按日期分组 · 共 ' + viewRows.length + ' 笔</span>')
-: '<strong>按日查看</strong><span>点日期看当天，点月份看整月</span>';
+: '<strong>按日查看</strong><span>点日期看当天，点账期看整期</span>';
 }
 /* 命中摘要：让人明确知道现在看到的是筛选后的结果、还是全部 */
 var hit = ledEl('led-hit');
 if (hit){
-var scopeTxt = f.scope === 'all' ? '全部时间' : month;
+var scopeTxt = f.scope === 'all' ? '全部时间' : periodTitle(month);
 var line = scopeTxt + ' · ' + (ledHasFilter(f) ? '命中 ' : '共 ') + rows.length + ' 笔';
 if (result.expense) line += ' · 支出 ' + money(result.expense);
 if (result.income) line += ' · 收入 ' + money(result.income);
 if (result.transfers) line += ' · 转账 ' + result.transfers + ' 笔';
+if (excludeReimb && result.hasReimb) line += ' · 明细含报销';
 if (!ledViewAll) line += ' · 点日期看当天明细';
 hit.textContent = result.badRange ? '' : line;
 }
 var lab = ledEl('led-month-label');
-if (lab) lab.textContent = f.scope === 'all' ? '全部时间' : month;
+if (lab) lab.textContent = f.scope === 'all' ? '全部时间' : periodTitle(month);
 }
 /* 筛选条件变化：重置到第一批并重画列表。
 关键词一旦有值就自动切「全部时间」——不然「我记得是夏天那会儿」根本搜不到。 */
@@ -2482,7 +2562,7 @@ if (scope) scope.value = 'month';
 /* 清空筛选回到「按日查看」：既不平铺每一天的记录，也不在下方内联展开当天 */
 ledSelDate = today();
 ledViewAll = false;
-ledEnsureSel(ledCalMonth || thisMonth());
+ledEnsureSel(ledCalMonth || periodKey());
 ledShown = LED_PAGE;
 renderLedList();
 }
@@ -2492,7 +2572,7 @@ if (!iso) return;
 ledSelDate = iso;
 /* 只重画日历高亮，下方列表一概不动：弹窗关闭后页面自然就是原样 */
 ledCalDirty = true;
-ledDrawCalendar(ledCalMonth || thisMonth());
+ledDrawCalendar(ledCalMonth || periodKey());
 ledOpenDay(iso);
 }
 /* 平铺命中记录（筛选专用）。整月明细不走这里，改由 ledOpenMonth() 弹窗。
@@ -2506,7 +2586,7 @@ renderLedList();
 }
 /* 切月同步顶部月份选择器，指标卡与两张图表一起跟着变 */
 function ledShiftMonth(delta){
-var base = ledCalMonth || thisMonth();
+var base = ledCalMonth || periodKey();
 var y = +base.slice(0, 4), m = +base.slice(5, 7) - 1 + delta;
 var d = new Date(y, m, 1);
 var next = d.getFullYear() + '-' + ledPad2(d.getMonth() + 1);
@@ -2516,7 +2596,7 @@ renderLedger();
 }
 function ledGoToday(){
 var el = ledEl('led-month');
-if (el) el.value = thisMonth();
+if (el) el.value = periodKey();
 ledSelDate = today();
 ledViewAll = false;
 renderLedger();
@@ -2526,13 +2606,12 @@ renderLedger();
 var CP_DAY_KEY = 'jizhang.cp.day';
 var cpDayMem = 1;
 var CP_LAST = null;
-/* 当前区间的锚点日。短月会把 31 号压到 30/28 号，若每次都拿「当前输入的日」翻月，
-1/31 → 2/28 → 3/28 会越翻越偏；记住锚点日后翻回长月能回到 31 号。 */
-var CP_ANCHOR = 0;
+/* 手选范围分别保留两端的日号，翻过短月后仍能回到原日号。 */
+var cpAutoRange = true, cpManualAnchor = null;
 function cpGetDay(){
 try {
 var v = +(localStorage.getItem(CP_DAY_KEY) || 0);
-if (v >= 1 && v <= 31) return v;
+if (Number.isInteger(v) && v >= 1 && v <= 31) return v;
 } catch(e){}
 return cpDayMem;
 }
@@ -2540,28 +2619,27 @@ function cpSetDay(v){
 cpDayMem = v;
 try { localStorage.setItem(CP_DAY_KEY, String(v)); } catch(e){}
 }
-/* 初始化定位到含今天的「发薪日 → 下月发薪日」；页面上的上期/下期走 cpShift 相对平移 */
-function cpCycle(day, offset){
-var b = calcCycleBounds(day, offset, false);
-return {from: b.from, to: b.to};
+function cpSetPeriod(key){
+var b = periodBounds(key);
+document.getElementById('cp-from').value = b.from;
+document.getElementById('cp-to').value = b.to;
 }
 function cpPreset(offset){
-CP_ANCHOR = cpGetDay();
-var c = cpCycle(CP_ANCHOR, offset);
-document.getElementById('cp-from').value = c.from;
-document.getElementById('cp-to').value = c.to;
+cpAutoRange = true;
+cpSetPeriod(monthShift(periodKey(),offset || 0));
 cpRender();
 }
-/* 相对当前显示的区间前后平移一个周期；按月份移动，保证「12 号」边界不随天数漂移 */
 function cpShift(delta){
 var fi = document.getElementById('cp-from'), ti = document.getElementById('cp-to');
-if (!fi || !ti || !fi.value || !ti.value) return;
-var f = new Date(fi.value + 'T00:00:00'), t = new Date(ti.value + 'T00:00:00');
-if (isNaN(f.getTime()) || isNaN(t.getTime())) return;
-var day = CP_ANCHOR || f.getDate();
-fi.value = fmtISODate(calcAnchorDate(f.getFullYear(), f.getMonth() + delta, day));
-ti.value = fmtISODate(calcAnchorDate(t.getFullYear(), t.getMonth() + delta, day));
-CP_ANCHOR = day;
+if (!fi.value || !ti.value) return;
+if (cpAutoRange){
+cpSetPeriod(monthShift(monthKey(fi.value),delta));
+} else {
+[fi,ti].forEach(function(input,i){
+var date = new Date(input.value + 'T00:00:00');
+input.value = fmtISODate(calcAnchorDate(date.getFullYear(),date.getMonth()+delta,cpManualAnchor[i]));
+});
+}
 cpRender();
 }
 function cpStats(from, to){
@@ -2580,14 +2658,16 @@ var effEnd = clamped ? today() : to;
 var effSpan = Math.round((new Date(effEnd + 'T00:00:00') - new Date(from + 'T00:00:00')) / 86400000) + 1;
 if (!isFinite(effSpan) || effSpan < 1) effSpan = 1;
 var s = cpStats(from, to);
-var p = cpStats(shiftDate(from, -span), shiftDate(from, -1));
+var prev = cpAutoRange ? periodComparison(monthKey(from),today())[1] :
+{from:shiftDate(from,-span), to:shiftDate(from,-1)};
+var p = cpStats(prev.from,prev.to);
 var cmp = '上期无数据';
 if (p.expense > 0){
 var r = (s.expense - p.expense) / p.expense * 100;
 cmp = '较上期 ' + (r >= 0 ? '+' : '−') + Math.abs(r).toFixed(1) + '%';
 } else if (s.expense > 0) cmp = '上期无支出';
 CP_LAST = {from:from, to:to, span:span, effSpan:effSpan, clamped:clamped, stats:s, cmp:cmp};
-scope.textContent = from.slice(5) + ' ~ ' + to.slice(5) + ' · ' + span + ' 天' +
+scope.textContent = from + ' 至 ' + to + ' · ' + span + ' 天' +
 (clamped ? ' · 截至今天' : '');
 /* 页签隐藏时 Chart.js 拿到 0 宽高，只在可见时画图；切到分析页会再调一次 */
 var tab = document.getElementById('tab-analysis');
@@ -2598,6 +2678,13 @@ var box = document.getElementById('cp-chart-box');
 var canvas = document.getElementById('cp-chart');
 var empty = document.getElementById('cp-empty');
 var cats = s.cats;
+if (privacyOn){
+if (box) box.style.height = '180px';
+if (canvas) canvas.style.display = '';
+if (empty) empty.style.display = 'none';
+draw('cp-chart',{type:'bar'});
+return;
+}
 if (!cats.length){
 if (charts['cp-chart']){ charts['cp-chart'].destroy(); delete charts['cp-chart']; }
 if (box) box.style.height = '180px';
@@ -2637,6 +2724,7 @@ options: opts
 }
 /* 点击图表 / 「详细数据」后展开：指标、分类构成、流水明细 */
 function cpOpenDetail(cat){
+if (privacyOn){ alert('先显示金额，再查看周期明细。'); return; }
 if (!CP_LAST) cpRender();
 var L = CP_LAST;
 if (!L) return;
@@ -2691,15 +2779,19 @@ var opts = '';
 for (var i = 1; i <= 31; i++) opts += '<option value="' + i + '">' + i + ' 号</option>';
 sel.innerHTML = opts;
 sel.value = String(cpGetDay());
-sel.addEventListener('change', function(){ cpSetDay(+sel.value); cpPreset(0); });
-/* 手填起止日后，把起点/终点的「日」当作新锚点，翻月时按它对齐 */
-document.getElementById('cp-from').addEventListener('change', function(){
-CP_ANCHOR = +this.value.slice(8,10) || CP_ANCHOR;
-cpRender();
+sel.addEventListener('change', function(){
+cpSetDay(+sel.value);
+if (ovGetCycleMode() === 'payday') refreshOverviewPeriod();
+else ovSetCycleMode('payday');
 });
-document.getElementById('cp-to').addEventListener('change', function(){
-CP_ANCHOR = +this.value.slice(8,10) || CP_ANCHOR;
+['cp-from','cp-to'].forEach(function(id){
+document.getElementById(id).addEventListener('change', function(){
+cpAutoRange = false;
 cpRender();
+cpManualAnchor = ['cp-from','cp-to'].map(function(key){
+return +document.getElementById(key).value.slice(8);
+});
+});
 });
 cpPreset(0);
 }
@@ -2708,8 +2800,11 @@ function renderAnalysis(){
 var period = +(document.getElementById('ana-period').value || 12);
 var series = buildSeries();
 if (period > 0){
-var from = lastMonths(period)[0] + '-01';
-series = series.filter(function(p){ return p.date >= from; });
+var from = periodBounds(monthShift(periodKey(),1-period)).from;
+var first = series.findIndex(function(p){ return p.date >= from; });
+var opening = first > 0 ? series[first-1] : null;
+series = first < 0 ? [] : series.slice(first);
+if (opening && series[0].date > from) series.unshift({date:from,net:opening.net});
 }
 if (series.length >= 2){
 draw('c-ana-net', {
@@ -2830,10 +2925,10 @@ plugins:{legend:{display:false}, tooltip:{enabled:false},
 title:{display:true, text:'近 30 天还没有支出记录', color:cssv('--ink-faint','rgba(60,60,67,.45)'),
 font:{size:12, weight:'400'}}}})});
 }
-var months = lastMonths(6);
-var incs = months.map(function(mm){ return monthStats(mm).income; });
-var exps = months.map(function(mm){ return monthStats(mm).expense; });
-var bal = months.map(function(mm){ return monthStats(mm).balance; });
+var months = recentPeriodKeys(6);
+var incs = months.map(function(mm){ return periodStats(mm).income; });
+var exps = months.map(function(mm){ return periodStats(mm).expense; });
+var bal = months.map(function(mm){ return periodStats(mm).balance; });
 /* 渐变填充用的线条下方色块：顶部有色、底部透明，比实心柱轻很多 */
 function areaGrad(rgb){
 return function(ctx){
@@ -2864,7 +2959,7 @@ expOpt.scales.y.beginAtZero = true;
 draw('c-ana-exp', {
 type: 'line',
 data: {
-labels: months.map(function(mm){ return mm.slice(5) + '月'; }),
+labels: months.map(periodAxisLabel),
 datasets: [
 {label:'收入', data: incs, borderColor:cssv('--green','#34c759'), borderWidth:2,
 tension:.35, pointRadius:2, pointHoverRadius:4, fill:!isDarkTheme(),
@@ -2903,6 +2998,10 @@ return c.size;
 CHANGELOG 第一条的 v 必须等于当前版本（release.py 会校验），
 所以「版本号」和「这次改了什么」永远不会对不上；只写用户看得懂的改动。 */
 var CHANGELOG = [
+{v:'139', date:'2026-12-03', items:[
+'自然月和发薪周期在总览、记账、分析、算薪之间同步，历史账单可按实际起止日期查看',
+'预算、关注分类和工资估算随账期更新，未结束的账期按已过天数比较上期同期'
+]},
 {v:'138', date:'2026-12-03', items:[
 '总览的储蓄率旁可以设置结余目标，按实际收支查看完成率，以及距离目标还差或多留了多少钱',
 '移除分析页的记账成就徽章'
@@ -3344,6 +3443,7 @@ if (typeof window.scrollTo === 'function') window.scrollTo(0, st.y);
 洞察区、数据页规模统计各自在所属页签的 render() 里算，
 在记账页记一笔时不必再把两个没看的页面也全量跑一遍。 */
 function renderAll(){
+syncPeriodControls();
 var viewState = captureViewState();
 stopRoll();
 ROLL_SLOTS.length = 0;
@@ -3379,13 +3479,14 @@ setTimeout(function(){ if (mask.parentNode) mask.parentNode.removeChild(mask); }
 }
 }
 function renderCurrent(){
+syncPeriodControls();
 stopRoll();
 ROLL_SLOTS.length = 0;
 tabById(activeTab).render();
 }
 ;
 /* ================= 渲染：算薪（实时收入计数器） ================= */
-/* 口径：月薪 ÷ 月工作天数 = 日薪；日薪 ÷ 每日净工作秒数 = 秒薪；
+/* 口径：月薪 ÷ 本期工作天数 = 日薪；日薪 ÷ 每日净工作秒数 = 秒薪；
 今日已赚按「上班 → 当前」的净工作秒数匀速累加，午休/下班后不再增长。
 配置存于本机，随完整 JSON 备份迁移。 */
 var SAL_KEY = 'jz_salary_v1', SAL_TODAY_KEY = 'jz_salary_today_v1';
@@ -3455,28 +3556,27 @@ function salSetToday(mode){
 lsSet(SAL_TODAY_KEY, JSON.stringify({date:today(), mode:mode}));
 salTodayCache = {date: today(), mode: mode};
 }
-function salWorkdays(y, m){
-var n = 0, last = new Date(y, m, 0).getDate(), d = new Date(y, m - 1, 1);
-for (var i = 1; i <= last; i++){ d.setDate(i); if (d.getDay() >= 1 && d.getDay() <= 5) n++; }
-return n;
+function salaryWeekdays(from, until){
+var count = Math.max(0, daysBetween(from,until));
+var weekdays = Math.floor(count/7) * 5;
+var first = new Date(from + 'T00:00:00').getDay();
+for (var i = 0; i < count % 7; i++){
+var weekday = (first + i) % 7;
+if (weekday > 0 && weekday < 6) weekdays++;
 }
-function salPastWorkdays(y, m, day){
-var n = 0;
-for (var i = 1; i < day; i++){
-var w = new Date(y, m - 1, i).getDay();
-if (w >= 1 && w <= 5) n++;
-}
-return n;
+return weekdays;
 }
 function salOverlap(a1, a2, b1, b2){
 var lo = Math.max(a1, b1), hi = Math.min(a2, b2);
 return hi > lo ? hi - lo : 0;
 }
 /* 纯函数：给定配置与当前时刻算出全部展示数据，便于脱离 DOM 验证 */
-function salCalc(c, now, todayMode){
+function salCalc(c, now, todayMode, bounds){
 var d = now instanceof Date ? now : new Date(now);
 var y = d.getFullYear(), m = d.getMonth() + 1, day = d.getDate(), w = d.getDay();
-var workdays = c.daysMode === 'manual' ? c.days : salWorkdays(y, m);
+var date = fmtISODate(d);
+bounds = bounds || periodBounds(monthKey(date),1);
+var workdays = c.daysMode === 'manual' ? c.days : salaryWeekdays(bounds.from,shiftDate(bounds.to,1));
 var isWork = todayMode === 'work' ? true
 : todayMode === 'off' ? false : (w >= 1 && w <= 5);
 var s = salTime(c.start, 0), e = salTime(c.end, 0);
@@ -3497,7 +3597,7 @@ var state = !isWork ? 'rest'
 : nowSec >= e ? 'done'
 : inLunch ? 'lunch' : 'work';
 var earned = isWork ? perSec * elapsed : 0;
-var past = salPastWorkdays(y, m, day);
+var past = salaryWeekdays(bounds.from,date);
 return {
 y:y, m:m, day:day, weekday:w, workdays:workdays, isWork:isWork, state:state,
 start:s, end:e, lunchStart:ls, lunchEnd:le, lunchIn:lunchIn, span:span,
@@ -3554,17 +3654,17 @@ if (!box) return;
 box.innerHTML =
 '<div class="metric"><div class="lab">每秒进账</div><div class="val" id="sal-m-rate"></div><div class="foot">工作时间内匀速增长</div></div>' +
 '<div class="metric"><div class="lab">今日目标</div><div class="val" id="sal-m-daily"></div><div class="foot" id="sal-m-daily-foot"></div></div>' +
-'<div class="metric"><div class="lab">本月已赚</div><div class="val" id="sal-m-month"></div><div class="foot" id="sal-m-month-foot"></div></div>' +
+'<div class="metric"><div class="lab">' + (ovGetCycleMode() === 'payday' ? '本期已赚' : '本月已赚') + '</div><div class="val" id="sal-m-month"></div><div class="foot" id="sal-m-month-foot"></div></div>' +
 '<div class="metric"><div class="lab">距下班</div><div class="val" id="sal-m-left"></div><div class="foot" id="sal-m-left-foot"></div></div>';
 }
 function salStaticText(){
 if (!salCfg) salCfg = salLoad();
-var r = salCalc(salCfg, new Date(), salTodayMode());
+var r = salCalc(salCfg, new Date(), salTodayMode(), periodBounds());
 salSet('sal-formula', privacyOn ? '金额已隐藏，点右上角眼睛显示'
 : '¥' + salCfg.monthly.toLocaleString('zh-CN') + ' ÷ ' + r.workdays + ' 天 ÷ ' +
 (r.span / 3600).toFixed(2) + ' 小时 = ' + salMoney(r.perSec) + '/秒');
-salSet('sal-note', '日薪 = 月薪 ÷ 月工作天数；秒薪 = 日薪 ÷ 净工作秒数（自动扣除落在班次内的午休）。' +
-'今日已赚从上班时刻按秒累加，午休与下班后停止增长；本月已赚按日历工作日估算。' +
+salSet('sal-note', '日薪 = 月薪 ÷ 本期工作天数；秒薪 = 日薪 ÷ 净工作秒数（自动扣除落在班次内的午休）。' +
+'今日已赚从上班时刻按秒累加，午休与下班后停止增长；本期已赚从账期首日按工作日累计。' +
 '月薪、工作时段和午休设置会随完整备份恢复。');
 }
 var SAL_STATES = {
@@ -3577,10 +3677,10 @@ done:   ['今日已收工','background:var(--fill);color:var(--muted)']
 function salPaint(){
 if (!document.getElementById('sal-now')) return;
 if (!salCfg) salCfg = salLoad();
-var r = salCalc(salCfg, new Date(), salTodayMode());
+var r = salCalc(salCfg, new Date(), salTodayMode(), periodBounds());
 salSet('sal-now', salMoney(r.earned));
 salSet('sal-date', r.y + '年' + r.m + '月' + r.day + '日 · 周' +
-'日一二三四五六'.charAt(r.weekday) + ' · 本月 ' + r.workdays + ' 个工作日');
+'日一二三四五六'.charAt(r.weekday) + ' · 本期 ' + r.workdays + ' 个工作日');
 var st = SAL_STATES[r.state] || SAL_STATES.rest;
 var tag = document.getElementById('sal-state');
 if (tag){ tag.textContent = st[0]; tag.setAttribute('style', st[1]); }
@@ -3663,8 +3763,7 @@ var oldV = typeof heroDaily === 'function' ? heroDaily() : null;
 try {
 await api('/api/transactions', {method:'POST', body: payload});
 lastAccountId = accId;
-var d = document.getElementById('tx-date');
-var keepMonth = d.value.slice(0,7);
+var keepMonth = periodKey(payload.date);
 document.getElementById('led-month').value = keepMonth;
 document.getElementById('tx-amount').value = '';
 document.getElementById('tx-note').value = '';
@@ -3847,10 +3946,10 @@ return db.dca.length ? db.dca[db.dca.length - 1] : null;
 }
 function dcaStats(){
 var st = {count:0, total:0, mCount:0, mTotal:0, last:''};
-var m = thisMonth();
+var bounds = periodBounds();
 autoTxOf(AUTO_KIND.DCA).forEach(function(t){
 st.count++; st.total += t.amount; st.last = t.date;
-if (monthKey(t.date) === m){ st.mCount++; st.mTotal += t.amount; }
+if (t.date >= bounds.from && t.date <= bounds.to){ st.mCount++; st.mTotal += t.amount; }
 });
 return st;
 }
@@ -3885,7 +3984,7 @@ var line1 = '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"
 ' → ' + esc(to ? to.name : '账户已删除') + '</span>' + tag + '</div>';
 var start = db.dca[0] ? db.dca[0].effectiveFrom : c.effectiveFrom;
 var line2 = '<div class="muted" style="margin-top:7px">累计 ' + s.count + ' 笔 ' + money(s.total) +
-' · 本月 ' + s.mCount + ' 笔 ' + money(s.mTotal) +
+' · 本期 ' + s.mCount + ' 笔 ' + money(s.mTotal) +
 (s.last ? ' · 最近结算 ' + s.last : '') + ' · 起始 ' + start + '</div>';
 var warn = invalid
 ? '<div class="muted" style="margin-top:6px;color:var(--red)">配置的账户已被删除，期间不产生扣款，请点「设置」重新指定。</div>'
@@ -3998,7 +4097,7 @@ return out;
 /* 一次遍历所有自动支出，按 ruleId 汇总，避免每条规则各扫一遍全量流水。
 无 ruleId 的老流水按原口径计入所有规则；last 取遍历顺序的最后一条。 */
 function fixedStatsMap(rules){
-var m = thisMonth(), map = {};
+var bounds = periodBounds(), map = {};
 rules.forEach(function(r){
 map[r.ruleId] = {count:0, total:0, mCount:0, mTotal:0, last:''};
 });
@@ -4008,7 +4107,7 @@ var targets = t.ruleId
 : rules.map(function(r){ return map[r.ruleId]; });
 targets.forEach(function(st){
 st.count++; st.total += t.amount; st.last = t.date;
-if (monthKey(t.date) === m){ st.mCount++; st.mTotal += t.amount; }
+if (t.date >= bounds.from && t.date <= bounds.to){ st.mCount++; st.mTotal += t.amount; }
 });
 });
 return map;
@@ -4060,7 +4159,7 @@ var top = '<div class="fx-top">' +
 : '') + '</div>';
 var meta = '<div class="fx-meta">' + esc(c.category) + ' · ' +
 esc(acc ? acc.name : '账户已删除') + '<br>' +
-'本月 ' + s.mCount + ' 笔 ' + money(s.mTotal) +
+'本期 ' + s.mCount + ' 笔 ' + money(s.mTotal) +
 ' · 累计 ' + s.count + ' 笔 ' + money(s.total) + '<br>' +
 (c.monthlyDay ? '首次 ' : '起始 ') + esc(r.start) +
 (s.last ? ' · 最近 ' + esc(s.last) : '') +
@@ -4169,7 +4268,7 @@ return '<option value="' + esc(a.id) + '"' + (a.id === aid ? ' selected' : '') +
 startField +
 '<span class="muted" id="fx-hint" style="font-size:11.5px;line-height:1.7;display:block"></span>' +
 '<span class="muted" style="font-size:11.5px;line-height:1.7;display:block;margin-top:6px">' +
-'自动支出计入本月支出与分类统计、显示在明细里（可逐条删除某一天），净资产随之减少。</span>';
+'自动支出计入本期支出与分类统计、显示在明细里（可逐条删除某一天），净资产随之减少。</span>';
 openModal(isNew ? '添加固定支出规则' : '修改固定支出规则', body, async function(){
 var raw = String(document.getElementById('fx-amt').value).trim();
 if (raw === '' && isNew){ alert('请填写每次扣款金额'); return false; }
@@ -4527,7 +4626,7 @@ function exportJSON(){
 var payload = {version: 6, exported_at: new Date().toISOString(),
 data: {accounts: db.accounts, transactions: db.transactions,
 dca: db.dca, fixed: db.fixed, skips: db.skips || [],
-budgets: loadBudgets(), wishlist: loadWishlist(), salary: salLoad(), payday: cpGetDay(), surplusGoal: loadSurplusGoal()}};
+budgets: loadBudgets(), wishlist: loadWishlist(), salary: salLoad(), payday: cpGetDay(), cycleMode: ovGetCycleMode(), surplusGoal: loadSurplusGoal()}};
 shareOrDownload('记账备份-' + today() + '.json', JSON.stringify(payload, null, 2));
 }
 /* ================= 交互：备份提醒 ================= */
@@ -4667,6 +4766,10 @@ if ('payday' in data){
 if (!Number.isInteger(data.payday) || data.payday < 1 || data.payday > 31) throw Error('发薪日应为 1 至 31 号');
 add('payday', CP_DAY_KEY, '发薪日', data.payday);
 }
+if ('cycleMode' in data){
+if (data.cycleMode !== 'calendar' && data.cycleMode !== 'payday') throw Error('统计周期无效');
+settings.push({field:'cycleMode',key:OV_CYCLE_KEY,label:'统计周期',value:data.cycleMode});
+}
 if ('surplusGoal' in data){
 if (!validSurplusGoal(data.surplusGoal)) throw Error('结余目标金额无效');
 add('surplusGoal', SURPLUS_GOAL_KEY, '结余目标', data.surplusGoal);
@@ -4708,7 +4811,7 @@ var description = data.transactions ? '流水' : '历史支出';
 var message = '这份备份含 ' + data.accounts.length + ' 个账户、' + records.length + ' 笔' + description +
 '。将覆盖本机的账户、流水、定投和固定支出规则。' +
 (settings.length ? '同时恢复：' + settings.map(function(s){ return s.label; }).join('、') + '。' : '') +
-(settings.length < 5 ? '文件未包含的本机设置会保留。' : '');
+(settings.length < 6 ? '文件未包含的本机设置会保留。' : '');
 if (!(await askConfirm(message,
 {title: '导入备份', okLabel: '覆盖导入', danger: true}))) return;
 var res = await restoreBackup(data, settings);
@@ -4718,7 +4821,6 @@ cpDayMem = data.payday;
 document.getElementById('cp-day').value = String(data.payday);
 }
 await reload();
-if ('payday' in data) cpPreset(0);
 alert('导入完成：' + res.accounts + ' 个账户、' + res.transactions + ' 条流水。');
 } catch(e){
 alert('导入失败：' + (e.message || '不是有效的备份文件'));
@@ -4895,7 +4997,7 @@ console.warn('缺少页签容器：section#tab-' + t.id);
 });
 updatePrivacyBtn();
 document.getElementById('tx-date').value = today();
-document.getElementById('led-month').value = thisMonth();
+document.getElementById('led-month').value = periodKey();
 setTxType('expense');
 if (typeof Chart !== 'undefined'){
 Chart.defaults.font.family = '-apple-system,BlinkMacSystemFont,"SF Pro Text","SF Pro Display","Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif';
@@ -5180,7 +5282,7 @@ await reload();
 vibe(12);
 animateHero(oldV);
 var id = res && res.id;
-showUndo('已记 ' + (p.note || p.category) + ' ' + num(p.amount) + budgetNote(p.category),
+showUndo('已记 ' + (p.note || p.category) + ' ' + num(p.amount) + budgetNote(p.category,p.date),
 async function(){
 if (!id) return;
 await api('/api/transactions/' + id, {method:'DELETE'});
@@ -5360,7 +5462,7 @@ try { return sanitizeBudgets(JSON.parse(raw)); } catch(e){ return {total: 0, cat
 }
 function saveBudgets(b){ lsSet(BUDGET_KEY, JSON.stringify(sanitizeBudgets(b))); }
 function hasBudget(b){ return b.total > 0 || Object.keys(b.cats).length > 0; }
-function bdLevel(r){ return r >= 1 ? 'over' : (r >= 0.8 ? 'warn' : 'ok'); }
+function bdLevel(r){ if (privacyOn) return ''; return r >= 1 ? 'over' : (r >= 0.8 ? 'warn' : 'ok'); }
 function bdBar(r){
 return '<div class="bd-bar"><i style="width:' + (privacyOn ? 0 : Math.min(100, Math.round(r * 100))) + '%"></i></div>';
 }
@@ -5372,13 +5474,14 @@ if (!db.accounts.length){ card.style.display = 'none'; return; }
 card.style.display = '';
 var b = loadBudgets(), active = hasBudget(b), note = document.getElementById('budget-note');
 if (card.classList && card.classList.toggle) card.classList.toggle('is-compact', !active);
+document.getElementById('budget-title').textContent = ovGetCycleMode() === 'payday' ? '本期预算' : '月度预算';
 if (!active){
 if (note) note.textContent = '未设置 · 超支自动提醒';
 body.innerHTML = '';
 return;
 }
-var ym = thisMonth(), m = monthStats(ym);
-var left = daysInMonth(ym) - (+today().slice(8, 10)) + 1;
+var key = periodKey(), m = periodStats(key), bounds = periodBounds(key);
+var left = daysBetween(today(),bounds.to) + 1;
 var html = '';
 if (b.total > 0){
 var r = m.expense / b.total, remain = b.total - m.expense;
@@ -5401,20 +5504,20 @@ catIcon(c) + ' ' + esc(c) + '</span><span class="amt">' + money(spent) + ' / ' +
 }).join('') + '</div>';
 }
 body.innerHTML = html;
-if (note) note.textContent = ym.slice(5) + ' 月';
+if (note) note.textContent = periodAxisLabel(key);
 }
 function openBudgetModal(){
 if (privacyOn){ alert('先点右上角的眼睛显示金额，再设置预算。'); return; }
 var b = loadBudgets();
-var body = '<div class="field"><label>每月总预算 (¥，留空不设)</label>' +
+var body = '<div class="field"><label>每期总预算 (¥，留空不设)</label>' +
 '<input type="number" id="bd-total" step="1" min="0" inputmode="decimal" value="' + (b.total || '') + '"></div>' +
 '<div class="note">按分类单独设置（可选）：</div>' +
 EX_CATS.map(function(c, i){
 return '<div class="field"><label style="flex-direction:row;align-items:center;gap:6px">' + catIcon(c) + ' ' + c + '</label>' +
 '<input type="number" id="bd-c' + i + '" step="1" min="0" inputmode="decimal" value="' + (b.cats[c] || '') + '"></div>';
 }).join('') +
-'<span class="muted small" style="line-height:1.7">按自然月统计，含固定支出；开启「剔除公司报销」时同样不计入。</span>';
-openModal('月度预算', body, async function(){
+'<span class="muted small" style="line-height:1.7">按所选账期统计，含固定支出；开启「剔除公司报销」时同样不计入。</span>';
+openModal('每期预算', body, async function(){
 function rd(id){
 var raw = String(document.getElementById(id).value).trim();
 if (raw === '') return 0;
@@ -5428,11 +5531,11 @@ saveBudgets(nb);
 renderBudget();
 });
 }
-function budgetNote(cat){
-if (privacyOn) return '';
+function budgetNote(cat,date){
+if (privacyOn || (date && date > today())) return '';
 var b = loadBudgets();
 if (!hasBudget(b)) return '';
-var m = monthStats(thisMonth()), lim = b.cats[cat], out = '';
+var m = periodStats(periodKey(date)), lim = b.cats[cat], out = '';
 if (lim > 0){
 var r = (m.byCat[cat] || 0) / lim;
 if (r >= 1) out = ' · ⚠️ ' + cat + '预算已超支';
@@ -5449,12 +5552,10 @@ function renderPeriodComparison(){
 var t0 = today();
 var cmp = document.getElementById('ov-hero-cmp');
 if (cmp){
-var isPayday = ovGetCycleMode() === 'payday', current = ovSpendPeriod();
-var previous = ovCycleBounds(isPayday ? ovGetPayday() : 1, -1);
-var prevTo = shiftDate(previous.from, daysBetween(current.from, t0));
-var cur = spendTotal(spendIn(current.from, t0));
-var prev = spendTotal(spendIn(previous.from, prevTo < previous.to ? prevTo : previous.to));
-var label = isPayday ? '较上期同期 ' : '较上月同期 ';
+var windows = periodComparison(periodKey(t0),t0);
+var cur = spendTotal(spendIn(windows[0].from,windows[0].to));
+var prev = spendTotal(spendIn(windows[1].from,windows[1].to));
+var label = '较' + (ovGetCycleMode() === 'payday' ? '上期' : '上月') + (windows[0].partial ? '同期 ' : ' ');
 if (prev > 0){
 var pct = (cur - prev) / prev * 100;
 cmp.innerHTML = privacyOn ? label + PRIVACY_MASK
@@ -5693,8 +5794,8 @@ alert.success('报销已入账 ' + money(amt) + '。');
 }
 function openReimbModal(month){
 var m = month || thisMonth();
-var bounds = month ? {from:m + '-01', to:m + '-' + daysInMonth(m)} : ovSpendPeriod();
-var periodLabel = !month && ovGetCycleMode() === 'payday' ? bounds.label : (+m.slice(5, 7)) + '月';
+var bounds = month ? periodBounds(m) : ovSpendPeriod();
+var periodLabel = ovGetCycleMode() === 'payday' ? bounds.label : (+m.slice(5, 7)) + '月';
 var rows = reimbRowsIn(bounds).sort(function(a,b){ return b.date.localeCompare(a.date); });
 var sum = rows.reduce(function(s, t){ return s + t.amount; }, 0);
 var body = '';
@@ -5726,35 +5827,34 @@ return false;
 var mbMonth = '';
 var MB_WATCH_KEY = 'jz_mb_watch_category', mbWatchCat = lsGet(MB_WATCH_KEY) || '';
 function mbWatchPeriods(month, date){
-var day = +date.slice(8);
-var partial = month === monthKey(date) && day < daysInMonth(month);
-return [month, monthShift(month, -1)].map(function(ym){
-var last = daysInMonth(ym);
-var end = partial ? Math.min(day, last) : last;
-return {from:ym + '-01', to:ym + '-' + String(end).padStart(2, '0'), partial:partial};
-});
+return periodComparison(month,date);
 }
 function mbWatchTrend(month, category, date){
-var periods = mbWatchPeriods(month, date), partial = periods[0].partial;
-var sums = new Map(), prevMonth = monthShift(month, -1);
+var periods = mbWatchPeriods(month,date), partial = periods[0].partial;
+var elapsed = daysBetween(periods[0].from,periods[0].to);
+var sums = new Map(), cutoffs = new Map(), day = periodDay();
 statTx().forEach(function(t){
 if (t.type !== 'expense' || t.date > periods[0].to) return;
-if (partial && t.date.slice(8) > date.slice(8)) return;
-var ym = monthKey(t.date), cents = sums.get(ym) || 0;
+var key = periodKey(t.date,day);
+if (partial){
+if (!cutoffs.has(key)) cutoffs.set(key,shiftDate(periodBounds(key,day).from,elapsed));
+if (t.date > cutoffs.get(key)) return;
+}
+var cents = sums.get(key) || 0;
 if ((t.category || '其他') === category) cents += Math.round(t.amount * 100);
-sums.set(ym, cents);
+sums.set(key,cents);
 });
-var streak = 0, cursor = month, prev = prevMonth;
+var streak = 0, cursor = month, prevMonth = monthShift(month,-1), prev = prevMonth;
 while (sums.has(cursor) && sums.has(prev) && sums.get(cursor) < sums.get(prev)){
 streak++;
 cursor = prev;
-prev = monthShift(cursor, -1);
+prev = monthShift(cursor,-1);
 }
 return {partial:partial, current:sums.get(month), previous:sums.get(prevMonth), streak:streak};
 }
 function mbWatchMessage(trend){
 var cur = trend.current, prev = trend.previous;
-var when = trend.partial ? '上月同期' : '上月';
+var when = (ovGetCycleMode() === 'payday' ? '上期' : '上月') + (trend.partial ? '同期' : '');
 if (cur === undefined) return {title:'本期暂无支出记录'};
 if (prev === undefined) return {title:when + '暂无支出记录', sub:'本期该分类已记 ' + money(cur / 100)};
 if (!prev && !cur) return {title:'两期均未记入这个分类的支出'};
@@ -5765,7 +5865,7 @@ var pct = diff / prev * 100, rounded = Math.round(pct * 10) / 10;
 var rate = rounded === 0 ? '<0.1%' : (down && cur > 0 && rounded === 100 ? '>99.9%' : rounded + '%');
 var verb = down ? '少花' : '多花';
 var sub = verb + ' ' + money(diff / 100);
-if (trend.streak >= 2) sub += ' · 连续 ' + trend.streak + ' 个月' + (trend.partial ? '同期' : '') + '下降';
+if (trend.streak >= 2) sub += ' · 连续 ' + trend.streak + (ovGetCycleMode() === 'payday' ? ' 期' : ' 个月') + (trend.partial ? '同期' : '') + '下降';
 return {title:'比' + when + verb, rate:rate, sub:sub, down:down};
 }
 function renderMbWatch(){
@@ -5796,25 +5896,27 @@ var body = document.getElementById('mb-body');
 var ymEl = document.getElementById('mb-ym');
 var nextBtn = document.getElementById('mb-next');
 if (!body) return;
-var curM = thisMonth();
+var curM = periodKey();
 if (!mbMonth || mbMonth > curM) mbMonth = curM;
-if (ymEl) ymEl.textContent = (+mbMonth.slice(0, 4)) + '年' + (+mbMonth.slice(5, 7)) + '月';
+document.getElementById('mb-title').textContent = ovGetCycleMode() === 'payday' ? '本期账单速览' : '月度账单速览';
+if (ymEl) ymEl.textContent = periodTitle(mbMonth);
 if (nextBtn) nextBtn.disabled = mbMonth >= curM;
 renderMbWatch();
-var m = monthStats(mbMonth);
-var pm = monthStats(monthShift(mbMonth, -1));
+var m = periodStats(mbMonth), windows = mbWatchPeriods(mbMonth,today());
+var prev = windows[1], pm = calcRangeStats(prev.from,prev.to);
+var compareLabel = '较' + (ovGetCycleMode() === 'payday' ? '上期' : '上月') + (prev.partial ? '同期 ' : ' ');
 if (!m.income && !m.expense){
-body.innerHTML = '<div class="empty">这个月还没有收支记录</div>';
+body.innerHTML = '<div class="empty">这期还没有收支记录</div>';
 return;
 }
 var expSub = '';
 if (pm.expense > 0){
 var pct = (m.expense - pm.expense) / pm.expense * 100;
-expSub = privacyOn ? '较上月 ' + PRIVACY_MASK
-: '较上月 <b class="' + (pct >= 0 ? 'up' : 'down') + '">' + (pct >= 0 ? '↑' : '↓') +
+expSub = privacyOn ? compareLabel + PRIVACY_MASK
+: compareLabel + '<b class="' + (pct >= 0 ? 'up' : 'down') + '">' + (pct >= 0 ? '↑' : '↓') +
 Math.abs(Math.round(pct)) + '%</b>';
 }
-var balCls = m.balance > 0.005 ? 'pos' : (m.balance < -0.005 ? 'neg' : '');
+var balCls = privacyOn ? '' : m.balance > 0.005 ? 'pos' : (m.balance < -0.005 ? 'neg' : '');
 var balTxt = privacyOn ? PRIVACY_MASK
 : ((m.balance > 0.005 ? '+' : (m.balance < -0.005 ? '−' : '')) + moneyShort(Math.abs(m.balance)));
 var saveRate = m.income > 0
@@ -5825,7 +5927,7 @@ var html = '<div class="mb-grid">' +
 '<div class="mb-cell"><div class="lab">总支出</div><div class="val">' + moneyShort(m.expense) + '</div>' +
 (expSub ? '<div class="sub">' + expSub + '</div>' : '') + '</div>' +
 '<div class="mb-cell"><div class="lab">净结余</div><div class="val ' + balCls + '">' + balTxt + '</div></div>' +
-'<div class="mb-cell"><div class="lab">储蓄率</div><div class="val ' + (m.income > 0 && m.balance >= 0 ? 'pos' : '') + '">' +
+'<div class="mb-cell"><div class="lab">储蓄率</div><div class="val ' + (!privacyOn && m.income > 0 && m.balance >= 0 ? 'pos' : '') + '">' +
 saveRate + '</div><div class="sub">结余 / 收入</div></div>' +
 '</div>';
 var cats = Object.keys(m.byCat || {}).sort(function(a, b){ return m.byCat[b] - m.byCat[a]; }).slice(0, 3);
@@ -5841,16 +5943,17 @@ return '<div class="mb-cat"><span class="nm">' + catIcon(c) + esc(c) + '</span>'
 body.innerHTML = html;
 }
 function mbShift(delta){
-var curM = thisMonth();
+var curM = periodKey();
 var next = monthShift(mbMonth || curM, delta);
 if (next > curM) next = curM;
+billReferenceDate = next === curM ? today() : periodBounds(next).from;
 mbMonth = next;
 renderMonthlyBill();
 }
 function noSpendStats90(){
-var t0 = today(), ym = thisMonth();
+var t0 = today(), start = periodBounds().from;
 var c = cache();
-if (c.ns90 && c.ns90.t0 === t0) return c.ns90;
+if (c.ns90 && c.ns90.t0 === t0 && c.ns90.start === start) return c.ns90;
 var firstDate = '';
 (db.transactions || []).forEach(function(t){
 if (t.date && (!firstDate || t.date < firstDate)) firstDate = t.date;
@@ -5870,7 +5973,7 @@ if (pre){
 streak = 0;
 } else if (v <= 0.005){
 zero90++;
-if (d.slice(0, 7) === ym) zeroCur++;
+if (d >= start) zeroCur++;
 streak++;
 if (streak > maxStreak) maxStreak = streak;
 } else {
@@ -5880,7 +5983,7 @@ streak = 0;
 }
 vals.sort(function(a, b){ return a - b; });
 c.ns90 = {
-t0: t0, ym: ym, from90: from90, firstDate: firstDate, list90: list90,
+t0: t0, start: start, from90: from90, firstDate: firstDate, list90: list90,
 days: days, vals: vals, zero90: zero90, zeroCur: zeroCur, maxStreak: maxStreak
 };
 return c.ns90;
@@ -5890,10 +5993,11 @@ var body = document.getElementById('hm-body');
 if (!body) return;
 var st = noSpendStats90();
 var t0 = st.t0, from90 = st.from90, vals = st.vals;
-var curTrack = !st.firstDate ? 0
-: (st.firstDate.slice(0, 7) === st.ym ? (+t0.slice(8, 10)) - (+st.firstDate.slice(8, 10)) + 1 : +t0.slice(8, 10));
-var curSub = !st.firstDate ? '尚未开始记账'
-: (st.firstDate.slice(0, 7) === st.ym ? '本月已记 ' + curTrack + ' 天' : '本月已过 ' + curTrack + ' 天');
+var trackedFrom = st.firstDate > st.start ? st.firstDate : st.start;
+var curTrack = Math.max(0, daysBetween(trackedFrom,t0) + 1);
+var word = ovGetCycleMode() === 'payday' ? '本期' : '本月';
+var curSub = !st.firstDate ? '尚未开始记账' : word +
+(trackedFrom === st.firstDate ? '已记 ' : '已过 ') + curTrack + ' 天';
 function qAt(p){ return vals.length ? vals[Math.min(vals.length - 1, Math.floor(vals.length * p))] : 0; }
 var q1 = qAt(0.25), q2 = qAt(0.55), q3 = qAt(0.82);
 var pad = new Date(from90 + 'T00:00:00').getDay();
@@ -5943,7 +6047,7 @@ return '<div class="hm-latte-row"><span class="nm">' + catIcon(x.cat) + esc(x.la
 '</div>';
 body.innerHTML =
 '<div class="hm-stats">' +
-'<div class="hm-stat"><div class="lab">本月无消费日</div>' +
+'<div class="hm-stat"><div class="lab">' + word + '无消费日</div>' +
 '<div class="val ok">' + (privacyOn ? PRIVACY_MASK : st.zeroCur + ' 天') + '</div>' +
 '<div class="sub">' + (privacyOn ? PRIVACY_MASK : curSub) + '</div></div>' +
 '<div class="hm-stat"><div class="lab">近 90 天无消费</div>' +
@@ -5974,10 +6078,8 @@ var tags = [];
 if (typeof salLoad === 'function'){
 var sc = salLoad();
 if (sc && sc.monthly > 0){
-var dCnt = sc.days > 0 ? sc.days : 21.75;
-var workH = Math.max(1, (salTime(sc.end, 64800) - salTime(sc.start, 32400)) / 3600 - (sc.lunchMin || 0) / 60);
-var dayPay = sc.monthly / dCnt;
-var hrPay = dayPay / workH;
+var pay = salCalc(sc,new Date(),salTodayMode(),periodBounds());
+var dayPay = pay.daily, hrPay = pay.perSec * 3600;
 var wDays = price / dayPay;
 var wHrs = price / hrPay;
 var txt = wDays >= 1
