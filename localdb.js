@@ -466,6 +466,47 @@
     });
   }
 
+  function addExpenseBatch(d) {
+    if (typeof d.batch_id !== 'string' || !/^[a-f0-9]{32}$/.test(d.batch_id)) throw new Error('拆账批次无效');
+    if (!Array.isArray(d.items) || !d.items.length || d.items.length > 100) throw new Error('一次可以记 1 至 100 笔支出');
+    var prefix = 'b' + d.batch_id + '-';
+    var rows = d.items.map(function (item, i) {
+      if (!item || (item.type !== undefined && item.type !== 'expense')) throw new Error('一句话拆账只支持支出');
+      var amount = checkAmount(item.amount);
+      if (amount <= 0) throw new Error('金额至少为 0.01 元');
+      return {id: prefix + i, type: 'expense', date: checkDate(item.date), accountId: clip(item.account_id, 40),
+        toAccountId: '', amount: amount, category: clip(item.category, 20) || '其他', note: clip(item.note, 60),
+        reimbursable: !!item.reimbursable};
+    });
+    return ready().then(function () {
+      return new Promise(function (resolve, reject) {
+        var tx = db.transaction(['accounts', 'transactions'], 'readwrite');
+        var ledger = tx.objectStore('transactions'), failure;
+        var accounts = tx.objectStore('accounts').getAll();
+        var previous = ledger.getAll(IDBKeyRange.bound(prefix, prefix + '~'));
+        previous.onsuccess = function () {
+          try {
+            if (previous.result.length) {
+              var byId = new Map(previous.result.map(function (r) { return [r.id, r]; }));
+              if (byId.size !== rows.length || !rows.every(function (r) {
+                var old = byId.get(r.id);
+                return old && Object.keys(r).every(function (k) { return old[k] === r[k]; });
+              })) throw new Error('此批次已保存，记录已有变化，请核对流水');
+              return;
+            }
+            var active = new Set(accounts.result.filter(function (a) { return !a.archived; }).map(function (a) { return a.id; }));
+            rows.forEach(function (r) {
+              if (!active.has(r.accountId)) throw new Error('付款账户已停用或不存在');
+              ledger.add(Object.assign({_seq: nextSeq(), created_at: new Date().toISOString()}, r));
+            });
+          } catch (e) { failure = e; tx.abort(); }
+        };
+        tx.oncomplete = function () { resolve({count: rows.length}); };
+        tx.onabort = function () { reject(failure || tx.error || new Error('拆账保存失败')); };
+      });
+    });
+  }
+
   function deleteTransaction(tid) {
     return readAll('transactions').then(function (rows) {
       if (!rows.some(function (t) { return t.id === tid; })) throw new Error('记录不存在');
@@ -911,6 +952,7 @@
 
     if (method === 'POST' && path.split('?')[0] === '/api/accounts') return addAccount(body);
     if (method === 'POST' && path.split('?')[0] === '/api/transactions') return addTransaction(body);
+    if (method === 'POST' && path.split('?')[0] === '/api/transactions/batch') return addExpenseBatch(body);
     if (method === 'POST' && path.split('?')[0] === '/api/revalue') return revalue(body);
     if (method === 'POST' && path.split('?')[0] === '/api/import') return replaceAll(body);
     if (method === 'POST' && path.split('?')[0] === '/api/clear') return clearAll();

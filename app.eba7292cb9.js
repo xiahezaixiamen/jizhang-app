@@ -550,7 +550,7 @@ if (g) g.innerHTML = '';
 }
 if (privacyOn){
 if (activeTab !== 'overview') renderSurplusGoal(0, ovGetCycleMode() === 'payday');
-if (document.querySelector('#modal-body #ov-goal-amount')){
+if (document.querySelector('#modal-body #ov-goal-amount') || document.querySelector('#modal-body #sentence-input')){
 if (document.getElementById('modal-mask').classList.contains('show')) closeModal();
 document.getElementById('modal-body').textContent = '';
 }
@@ -744,6 +744,7 @@ delBtn.style.display = onDel ? '' : 'none';
 function closeModal(){
 var mask = document.getElementById('modal-mask');
 mask.classList.remove('show');
+if (document.querySelector('#modal-body #sentence-input')) document.getElementById('modal-body').textContent = '';
 syncModalViewport();
 document.documentElement.classList.remove('modal-open');
 delete mask.spendCategory;
@@ -2999,6 +3000,9 @@ return c.size;
 CHANGELOG 第一条的 v 必须等于当前版本（release.py 会校验），
 所以「版本号」和「这次改了什么」永远不会对不上；只写用户看得懂的改动。 */
 var CHANGELOG = [
+{v:'143', date:'2026-12-03', items:[
+'快速记一笔支持一句话拆账，可在本地识别多笔支出的日期、金额、分类和付款账户，核对后一起记下'
+]},
 {v:'142', date:'2026-12-03', items:[
 '测试连接后可直接在按钮上看到结果，输入密钥时可以切换显示或隐藏',
 '账期解读会指出主要支出及值得核对的分类，首次使用时也能分析本期账单'
@@ -5355,6 +5359,7 @@ accId = (accountsByRole('daily')[0] || accs[0]).id;
 var cat = p.cat || '餐饮', cats = quickCategoryOrder(accs);
 if (cats.indexOf(cat) < 0 && p.cat) cats.push(cat);
 var body =
+'<button type="button" class="btn sentence-open" data-act="sentence-open">一句话拆账</button>' +
 '<div class="field"><div class="qk-amt-head"><label for="qk-amt">支出金额</label>' +
 '<span class="qk-amt-prev" id="qk-amt-prev"></span>' +
 '<div class="qk-ops" id="qk-ops">' +
@@ -6592,3 +6597,215 @@ ACTIONS['bill-ai-run'] = interpret;
 syncSettings();
 return {renderButton:renderButton, invalidateIfChanged:invalidateIfChanged};
 })();
+;
+var sentenceCategories = [
+['交通', /打车|出租车|滴滴|地铁|公交|骑车|单车|车票|高铁|火车|机票|停车|加油|过路费/],
+['餐饮', /聚餐|早餐|早饭|午餐|午饭|晚餐|晚饭|宵夜|夜宵|外卖|吃饭|食堂|饭|奶茶|咖啡|饮料|面包|水果|买菜/],
+['居住', /房租|房贷|水费|电费|燃气|物业/], ['医疗', /看病|挂号|买药|药店|医院/],
+['通讯', /话费|宽带|流量/], ['教育', /学费|书费|教材|课程/],
+['娱乐', /电影|游戏|门票|唱歌/], ['人情', /红包|份子钱|随礼/],
+['购物', /超市|衣服|鞋|日用品|快递|购物|买/]
+];
+function sentenceCategory(note){
+var named = EX_CATS.find(function(c){ return note.includes(c); });
+var hit = sentenceCategories.find(function(rule){ return rule[1].test(note); });
+return named || (hit && hit[0]) || '其他';
+}
+function sentencePayment(text, accounts){
+var channels = ['微信', '支付宝', '银行卡', '现金'];
+var names = accounts.map(function(a){ return a.name; }).filter(Boolean);
+var tokens = names.concat(channels).sort(function(a,b){ return b.length - a.length; });
+var at = -1;
+var token = tokens.find(function(t){
+for (var i = text.indexOf(t); i >= 0; i = text.indexOf(t, i + t.length)){
+var before = text.slice(0,i), after = text.slice(i+t.length);
+if (/^\s*(?:读书|会员|积分|红包|提现费|手续费|年费|券)/.test(after)) continue;
+if (!after.trim() || /(?:用|刷|走|通过)\s*$/.test(before) ||
+/^\s*(?:支付|付款|付的|结账|扣款)/.test(after) ||
+(!before.trim() && /^\s|^(?:买|打车|吃|花)/.test(after))){
+at = i;
+return true;
+}
+}
+return false;
+});
+if (!token){
+var unknown = text.match(/(?:都是|全都用|都用|均用|用|刷)([^，,、\s]{1,18}?)(?:支付|付款|付的|结账)/);
+if (!unknown) return null;
+return {id:'', name:unknown[1], rest:text.replace(unknown[0], '').trim()};
+}
+var candidates = accounts.filter(function(a){
+return channels.includes(token) ? a.name.includes(token) : a.name === token;
+});
+var before = text.slice(0, at).replace(/(?:全部|全都|都是|都|均)?(?:是|用|刷|走|通过)?\s*$/, '');
+var after = text.slice(at + token.length).replace(/^\s*(?:支付|付款|付钱|付|结账|结算)?(?:了|的)?/, '');
+return {id:candidates.length === 1 ? candidates[0].id : '', name:token, rest:(before + ' ' + after).trim()};
+}
+function sentenceDate(part, base, previous){
+var match = part.match(/(\d{4})-(\d{1,2})-(\d{1,2})|(?:(\d{4})年)?(\d{1,2})月(\d{1,2})[日号]/);
+if (match){
+var iso = (match[1] || match[4] || base.slice(0,4)) + '-' +
+(match[2] || match[5]).padStart(2,'0') + '-' + (match[3] || match[6]).padStart(2,'0');
+if (shiftDate(iso, 0) !== iso) throw new Error('请检查日期「' + match[0] + '」');
+return {value:iso, rest:part.replace(match[0], '').trim()};
+}
+match = part.match(/(上上|上|本|这|下)?(?:周|星期|礼拜)([一二三四五六日天])/);
+if (match){
+var weekDay = (new Date(base + 'T00:00:00').getDay() + 6) % 7;
+var target = '一二三四五六日'.indexOf(match[2].replace('天','日'));
+var week = {上上:-2, 上:-1, 本:0, 这:0, 下:1}[match[1]];
+var delta = (week === undefined ? (target > weekDay ? -7 : 0) : week * 7) + target - weekDay;
+return {value:shiftDate(base, delta), rest:part.replace(match[0], '').trim()};
+}
+match = part.match(/(大前天|前天|昨天|昨日|昨晚|昨早|今早|今晚|今天|今日|明天|后天|第二天|次日)(?:早上|上午|中午|下午|晚上)?/);
+if (match){
+var days = {大前天:-3, 前天:-2, 明天:1, 后天:2, 第二天:1, 次日:1}[match[1]] || (match[1][0] === '昨' ? -1 : 0);
+var from = /第二天|次日/.test(match[1]) ? previous : base;
+return {value:from ? shiftDate(from, days) : '', rest:part.replace(match[0], '').trim()};
+}
+if (/周末|月初|月末|月底|上个?月|上个?(?:星期|礼拜|周)|前几天|那天|\d+[号日]/.test(part)) return {value:'', rest:part};
+return {value:previous, rest:part};
+}
+function sentenceChinesePrice(literal, whole, fraction, fractionUnit){
+var digits = '零一二三四五六七八九';
+var units = {十:10, 百:100, 千:1000};
+var n = 0, digit = null, lastUnit = 10000;
+if (/[亿万]/.test(whole)) return literal;
+if (/^\d+$/.test(whole)) n = Number(whole);
+else {
+if (/[百千][一二两三四五六七八九]$/.test(whole)) return literal;
+for (var ch of whole.replace(/两/g,'二')){
+if (units[ch]){
+if (units[ch] >= lastUnit || (digit === null && !(ch === '十' && n === 0))) return literal;
+lastUnit = units[ch];
+n += (digit === null ? 1 : digit) * lastUnit;
+digit = null;
+} else {
+if (digit) return literal;
+digit = digits.indexOf(ch);
+}
+}
+n += digit || 0;
+}
+var tenth = fraction && (/^\d$/.test(fraction) ? Number(fraction) : digits.indexOf(fraction.replace('两','二')));
+return String((100 * n + (tenth || 0) * (fractionUnit === '分' ? 1 : 10)) / 100) + '元';
+}
+function sentenceMoney(text){
+text = text.replace(/([零一二两三四五六七八九十百千万亿]+)(?:块钱|块|元)(?:([零一二两三四五六七八九\d])(角|毛|分)?)?/g, sentenceChinesePrice)
+.replace(/(\d+)(?:块|元)([零一二两三四五六七八九\d])(角|毛|分)?(?!\d)/g, sentenceChinesePrice);
+var numbers = Array.from(text.matchAll(/[+-]?(?:\d+(?:\.\d+)?|\.\d+)/g));
+var prices = numbers.filter(function(m){
+return !/^\s*(?:杯|份|个|件|人|盒|瓶|张|公里|公斤|斤)/.test(text.slice(m.index + m[0].length));
+});
+if (prices.length !== 1) return {amount:'', note:text};
+var m = prices[0], tail = text.slice(m.index + m[0].length);
+if (!/^(?:\d+|\d*\.\d{1,2})$/.test(m[0]) || Number(m[0]) <= 0 ||
+Number(m[0]) > 1e12 || /^\s*(?:万|千|百|角|毛|分|折|%)/.test(tail)) return {amount:'', note:text};
+var head = text.slice(0, m.index).replace(/(?:花了|花费|花|共计|一共|总共)?\s*[¥￥]?\s*$/, '');
+tail = tail.replace(/^\s*(?:块钱|元钱|块|元)?/, '');
+return {amount:Number(m[0]), note:(head + tail).trim()};
+}
+function parseExpenseSentence(source, accounts, defaultId, base){
+var normalized = source.normalize('NFKC').replace(/(\d{1,3}(?:,\d{3})+)(?=\D|$)/g, function(n){ return n.replace(/,/g,''); });
+var parts = normalized.split(/[,，、;；。\n]+|(?:然后|接着)/).map(function(p){ return p.trim(); }).filter(Boolean);
+var rows = [], date = base, shared = null;
+parts.forEach(function(part){
+if (/收入|退款|报销|转账|收款|收到|转入|转出/.test(part)) throw new Error('这里用于记支出，请把收入、报销或转账单独记。');
+if (rows.length && /^(?:一共|总共|合计|总计|共计|共)\s*[¥￥\d零一二两三四五六七八九十百千]/.test(part)) throw new Error('请只保留每笔支出，删掉最后的合计。');
+var when = sentenceDate(part, base, date);
+date = when.value;
+var pay = sentencePayment(when.rest, accounts);
+var detail = pay ? pay.rest : when.rest;
+if (!detail && (pay || when.value)){
+if (pay){
+if (shared && (shared.name !== pay.name)) throw new Error('有多个付款说明，请把账户写在对应支出旁。');
+shared = pay;
+}
+return;
+}
+var money = sentenceMoney(detail);
+rows.push({amount:money.amount, date:date, category:sentenceCategory(money.note), note:money.note, payment:pay});
+});
+if (rows.length > 100) throw new Error('一次最多可以记 100 笔支出');
+return rows.map(function(row){
+var pay = row.payment || shared;
+return {amount:row.amount, date:row.date, category:row.category, note:row.note,
+account_id:pay ? pay.id : defaultId, accountHint:pay ? pay.name : ''};
+});
+}
+function sentenceRow(row, i, accounts){
+function field(name, label, control){
+var id = 'sentence-' + i + '-' + name;
+return '<div class="field"><label for="' + id + '">' + label + '</label>' + control.replace('FIELD', 'id="' + id + '" data-field="' + name + '"') + '</div>';
+}
+function opt(value, label, selected){
+return '<option value="' + esc(value) + '"' + (value === selected ? ' selected' : '') + '>' + esc(label) + '</option>';
+}
+return '<fieldset class="sentence-row"><legend>第 ' + (i + 1) + ' 笔</legend><div class="sentence-grid">' +
+field('amount', '支出金额（元）', '<input FIELD type="number" inputmode="decimal" min="0.01" max="1000000000000" step="0.01" required placeholder="请核对金额" value="' + esc(String(row.amount)) + '">') +
+field('date', '日期', '<input FIELD type="date" required value="' + esc(row.date) + '">') +
+field('category', '分类', '<select FIELD>' + EX_CATS.map(function(c){ return opt(c,c,row.category); }).join('') + '</select>') +
+field('account_id', '付款账户', '<select FIELD required>' + opt('', row.accountHint ? '请选择 · ' + row.accountHint : '请选择账户', row.account_id) +
+accounts.map(function(a){ return opt(a.id,a.name,row.account_id); }).join('') + '</select>') +
+field('note', '备注', '<input FIELD type="text" maxlength="60" value="' + esc(row.note.slice(0,60)) + '">') +
+'</div></fieldset>';
+}
+ACTIONS['sentence-open'] = async function(){
+if (privacyOn){
+if (!await askConfirm('拆账草稿会显示每笔金额。要显示金额并继续吗？', {okLabel:'显示并继续'})) return;
+if (privacyOn) togglePrivacy();
+}
+var accounts = db.accounts.filter(canQuickRecord);
+if (!accounts.length){ alert('请先添加可记账的付款账户'); return; }
+var defaultId = document.getElementById('qk-acct').value;
+if (!accounts.some(function(a){ return a.id === defaultId; })) defaultId = '';
+var token = Array.from(crypto.getRandomValues(new Uint8Array(16)), function(b){ return b.toString(16).padStart(2,'0'); }).join('');
+var body = '<div class="field"><label for="sentence-input">用一句话写下几笔支出</label>' +
+'<textarea id="sentence-input" rows="3" maxlength="2000" placeholder="昨晚聚餐 186，打车回家 24，都是微信付的"></textarea></div>' +
+'<p class="sentence-status" id="sentence-status" role="status"></p><div id="sentence-rows"></div>';
+openModal('一句话拆账', body, async function(){
+if (!preview.children.length){
+status.textContent = status.textContent || '请先写下支出内容和金额。';
+source.focus();
+return false;
+}
+var items = [];
+for (var box of preview.children){
+var item = {};
+for (var input of box.querySelectorAll('[data-field]')){
+if (!input.reportValidity()) return false;
+item[input.dataset.field] = input.value.trim();
+}
+item.amount = Number(item.amount);
+items.push(item);
+}
+source.readOnly = true;
+for (var group of preview.children) group.disabled = true;
+try { await api('/api/transactions/batch', {method:'POST', body:{batch_id:token, items:items}}); }
+catch(e){
+source.readOnly = false;
+for (var group of preview.children) group.disabled = false;
+throw e;
+}
+if (document.getElementById('sentence-input') === source) closeModal();
+lastAccountId = items[items.length - 1].account_id;
+try { await reload(); }
+catch(e){ alert.error('已记下 ' + items.length + ' 笔，刷新账本失败，请重新打开账本。'); return false; }
+vibe(12);
+alert.success('已记下 ' + items.length + ' 笔支出');
+return false;
+}, '确认记账');
+var source = document.getElementById('sentence-input'), preview = document.getElementById('sentence-rows');
+var status = document.getElementById('sentence-status'), ok = document.getElementById('modal-ok');
+function update(){
+var rows = [], msg = '';
+try { rows = parseExpenseSentence(source.value, accounts, defaultId, today()); }
+catch(e){ msg = e.message; }
+preview.innerHTML = rows.map(function(row,i){ return sentenceRow(row,i,accounts); }).join('');
+status.textContent = msg || (rows.length ? '已拆成 ' + rows.length + ' 笔，可以逐笔修改。' : source.value.trim() ? '请补充支出内容和金额。' : '');
+ok.textContent = rows.length ? '确认记下 ' + rows.length + ' 笔' : '确认记账';
+}
+source.addEventListener('input', function(e){ if (!e.isComposing) update(); });
+source.addEventListener('compositionend', update);
+source.focus();
+};
