@@ -455,22 +455,27 @@ var root = document.documentElement;
 if (t === 'dark') root.setAttribute('data-theme', 'dark');
 else root.removeAttribute('data-theme');
 if (save){ try { localStorage.setItem(THEME_KEY, t); } catch(e){} }
+var customBg = '';
+if (root.getAttribute('data-custom-bg') === '1' && root.style){
+customBg = root.style.getPropertyValue ? root.style.getPropertyValue('--bg').trim() : (root.style['--bg'] || '');
+}
 /* 手机版 PWA 的状态栏颜色跟着走，否则暗色界面顶着一条白边 */
 var meta = document.querySelector ? document.querySelector('meta[name="theme-color"]') : null;
-if (meta) meta.setAttribute('content', t === 'dark' ? '#0b1322' : '#f5f5f7');
+if (meta) meta.setAttribute('content', customBg || (t === 'dark' ? '#0b1322' : '#f5f5f7'));
 updateThemeBtn();
 applyChartDefaults();
 }
 function currentTheme(){
-/* 主题模式（跟随系统 / 浅色 / 深色）由 10-features.js 解析 */
+/* 主题模式（跟随系统 / 浅色 / 深色 / 自定义）由 10-features.js 解析 */
 if (typeof resolveTheme === 'function') return resolveTheme();
 try { return localStorage.getItem(THEME_KEY) === 'dark' ? 'dark' : 'light'; }
 catch(e){ return 'light'; }
 }
 function toggleTheme(){
 var next = isDarkTheme() ? 'light' : 'dark';
+if (typeof clearCustomBg === 'function') clearCustomBg();
 applyTheme(next, true);
-/* 顶栏手动切换 = 明确指定，退出「跟随系统」 */
+/* 顶栏手动切换 = 明确指定，退出「跟随系统」/「自定义」 */
 try { localStorage.setItem('jz_theme_mode', next); } catch(e){}
 if (typeof renderThemeSeg === 'function') renderThemeSeg();
 if (typeof renderAll === 'function') renderAll();
@@ -3002,6 +3007,9 @@ return c.size;
 CHANGELOG 第一条的 v 必须等于当前版本（release.py 会校验），
 所以「版本号」和「这次改了什么」永远不会对不上；只写用户看得懂的改动。 */
 var CHANGELOG = [
+{v:'155', date:'2026-12-03', items:[
+'外观设置新增「自定义」按钮与背景调色板，支持画布选色、色相调节、预设色块与系统取色器，自动适配深浅文字对比度，并纳入 JSON 备份与恢复'
+]},
 {v:'154', date:'2026-12-03', items:[
 '升级本期账单 AI 解读：新增全部分类占比、支出笔数、日均支出、大额支出 Top 3 与预算执行率；优化为三段式深度复盘，并改为弹窗/底部抽屉清爽展示'
 ]},
@@ -4717,7 +4725,8 @@ function exportJSON(){
 var payload = {version: 6, exported_at: new Date().toISOString(),
 data: {accounts: db.accounts, transactions: db.transactions,
 dca: db.dca, fixed: db.fixed, skips: db.skips || [],
-budgets: loadBudgets(), wishlist: loadWishlist(), salary: salLoad(), payday: cpGetDay(), cycleMode: ovGetCycleMode(), surplusGoal: loadSurplusGoal()}};
+budgets: loadBudgets(), wishlist: loadWishlist(), salary: salLoad(), payday: cpGetDay(), cycleMode: ovGetCycleMode(), surplusGoal: loadSurplusGoal(),
+themeMode: themeMode(), customBg: customBgColor()}};
 shareOrDownload('记账备份-' + today() + '.json', JSON.stringify(payload, null, 2));
 }
 /* ================= 交互：备份提醒 ================= */
@@ -4865,6 +4874,17 @@ if ('surplusGoal' in data){
 if (!validSurplusGoal(data.surplusGoal)) throw Error('结余目标金额无效');
 add('surplusGoal', SURPLUS_GOAL_KEY, '结余目标', data.surplusGoal);
 }
+if ('themeMode' in data){
+if (data.themeMode !== 'auto' && data.themeMode !== 'light' && data.themeMode !== 'dark' && data.themeMode !== 'custom'){
+throw Error('外观模式无效');
+}
+settings.push({field:'themeMode', key:THEME_MODE_KEY, label:'外观模式', value:data.themeMode});
+}
+if ('customBg' in data){
+var bg = typeof data.customBg === 'string' && /^#[0-9a-fA-F]{6}$/.test(data.customBg) ? data.customBg.toLowerCase() : '';
+if (!bg) throw Error('自定义背景色无效');
+settings.push({field:'customBg', key:THEME_CUSTOM_BG_KEY, label:'自定义背景色', value:bg});
+}
 return settings;
 }
 async function restoreBackup(data, settings){
@@ -4902,7 +4922,7 @@ var description = data.transactions ? '流水' : '历史支出';
 var message = '这份备份含 ' + data.accounts.length + ' 个账户、' + records.length + ' 笔' + description +
 '。将覆盖本机的账户、流水、定投和固定支出规则。' +
 (settings.length ? '同时恢复：' + settings.map(function(s){ return s.label; }).join('、') + '。' : '') +
-(settings.length < 6 ? '文件未包含的本机设置会保留。' : '');
+(settings.length < 8 ? '文件未包含的本机设置会保留。' : '');
 if (!(await askConfirm(message,
 {title: '导入备份', okLabel: '覆盖导入', danger: true}))) return;
 var res = await restoreBackup(data, settings);
@@ -4910,6 +4930,12 @@ if ('salary' in data) salCfg = salLoad();
 if ('payday' in data){
 cpDayMem = data.payday;
 document.getElementById('cp-day').value = String(data.payday);
+}
+if ('themeMode' in data || 'customBg' in data){
+var tm = themeMode();
+if (tm === 'light' || tm === 'dark') lsSet(THEME_KEY, tm);
+applyTheme(resolveTheme(), false);
+renderThemeSeg();
 }
 await reload();
 alert('导入完成：' + res.accounts + ' 个账户、' + res.transactions + ' 条流水。');
@@ -5718,9 +5744,116 @@ if (typeof console !== 'undefined') console.warn('概览补充渲染失败', e);
 }
 }
 var THEME_MODE_KEY = 'jz_theme_mode';
+var THEME_CUSTOM_BG_KEY = 'jz_theme_custom_bg';
+var DEFAULT_CUSTOM_BG = '#eef2f6';
+var PALETTE_PRESETS = [
+{hex: '#f5f5f7', name: '经典浅灰'},
+{hex: '#f8f5f0', name: '暖白米色'},
+{hex: '#eef2f6', name: '晴空灰蓝'},
+{hex: '#edf6f0', name: '薄荷浅绿'},
+{hex: '#fdf2f4', name: '樱花浅粉'},
+{hex: '#f3f0fa', name: '淡薰衣草'},
+{hex: '#0b1322', name: '深海夜蓝'},
+{hex: '#161b22', name: '极夜炭黑'},
+{hex: '#182625', name: '深墨绿'},
+{hex: '#231b2e', name: '暗夜紫'}
+];
+var paletteHsv = null;
+var paletteBound = false;
+function normalizeHex(str){
+if (typeof str !== 'string') return '';
+var s = str.trim();
+if (/^[0-9a-fA-F]{6}$/.test(s)) s = '#' + s;
+return /^#[0-9a-fA-F]{6}$/.test(s) ? s.toLowerCase() : '';
+}
+function hexToRgb(hex){
+var c = normalizeHex(hex);
+if (!c) return null;
+return {
+r: parseInt(c.slice(1, 3), 16),
+g: parseInt(c.slice(3, 5), 16),
+b: parseInt(c.slice(5, 7), 16)
+};
+}
+function rgbToHex(r, g, b){
+function h(n){
+var s = Math.max(0, Math.min(255, Math.round(n))).toString(16);
+return s.length < 2 ? '0' + s : s;
+}
+return '#' + h(r) + h(g) + h(b);
+}
+function hexToHsv(hex){
+var rgb = hexToRgb(hex) || {r: 238, g: 242, b: 246};
+var r = rgb.r / 255, g = rgb.g / 255, b = rgb.b / 255;
+var max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min;
+var h = 0, s = max === 0 ? 0 : d / max, v = max;
+if (d !== 0){
+if (max === r) h = ((g - b) / d) % 6;
+else if (max === g) h = (b - r) / d + 2;
+else h = (r - g) / d + 4;
+h = Math.round(h * 60);
+if (h < 0) h += 360;
+}
+return {h: h, s: s, v: v};
+}
+function hsvToHex(h, s, v){
+var hh = ((h % 360) + 360) % 360;
+var c = v * s, x = c * (1 - Math.abs((hh / 60) % 2 - 1)), m = v - c;
+var r = 0, g = 0, b = 0;
+if (hh < 60){ r = c; g = x; }
+else if (hh < 120){ r = x; g = c; }
+else if (hh < 180){ g = c; b = x; }
+else if (hh < 240){ g = x; b = c; }
+else if (hh < 300){ r = x; b = c; }
+else { r = c; b = x; }
+return rgbToHex((r + m) * 255, (g + m) * 255, (b + m) * 255);
+}
+function isColorDark(hex){
+var rgb = hexToRgb(hex);
+if (!rgb) return false;
+return (0.299 * rgb.r + 0.587 * rgb.g + 0.114 * rgb.b) / 255 < 0.5;
+}
+function customBgColor(){
+return normalizeHex(lsGet(THEME_CUSTOM_BG_KEY)) || DEFAULT_CUSTOM_BG;
+}
+function setRootVar(name, val){
+var root = document.documentElement;
+if (!root || !root.style) return;
+if (root.style.setProperty) root.style.setProperty(name, val);
+else root.style[name] = val;
+}
+function removeRootVar(name){
+var root = document.documentElement;
+if (!root || !root.style) return;
+if (root.style.removeProperty) root.style.removeProperty(name);
+else delete root.style[name];
+}
+function applyCustomBgVars(hex){
+var c = normalizeHex(hex) || DEFAULT_CUSTOM_BG;
+var rgb = hexToRgb(c);
+var root = document.documentElement;
+root.setAttribute('data-custom-bg', '1');
+setRootVar('--bg', c);
+if (rgb) setRootVar('--header-bg', 'rgba(' + rgb.r + ',' + rgb.g + ',' + rgb.b + ',.85)');
+return c;
+}
+function clearCustomBg(){
+var root = document.documentElement;
+if (root.removeAttribute) root.removeAttribute('data-custom-bg');
+removeRootVar('--bg');
+removeRootVar('--header-bg');
+}
+function applyCustomBg(hex, save){
+var c = applyCustomBgVars(hex);
+if (save !== false) lsSet(THEME_CUSTOM_BG_KEY, c);
+var prevDark = isDarkTheme();
+var nextDark = isColorDark(c);
+applyTheme(nextDark ? 'dark' : 'light', false);
+return prevDark !== nextDark;
+}
 function themeMode(){
 var m = lsGet(THEME_MODE_KEY);
-if (m === 'auto' || m === 'light' || m === 'dark') return m;
+if (m === 'auto' || m === 'light' || m === 'dark' || m === 'custom') return m;
 return lsGet('jz_theme') === 'dark' ? 'dark' : 'light';
 }
 function systemDark(){
@@ -5729,20 +5862,143 @@ catch(e){ return false; }
 }
 function resolveTheme(){
 var m = themeMode();
+if (m === 'custom'){
+var bg = customBgColor();
+applyCustomBgVars(bg);
+return isColorDark(bg) ? 'dark' : 'light';
+}
+clearCustomBg();
 return m === 'auto' ? (systemDark() ? 'dark' : 'light') : m;
 }
+function syncPaletteUI(hex, keepHue){
+var c = normalizeHex(hex) || customBgColor();
+if (!keepHue || !paletteHsv) paletteHsv = hexToHsv(c);
+var dot = document.getElementById('palette-dot');
+var hexIn = document.getElementById('palette-hex');
+var nativeIn = document.getElementById('palette-native');
+var board = document.getElementById('palette-board');
+var cursor = document.getElementById('palette-cursor');
+var hueIn = document.getElementById('palette-hue');
+var swatches = document.getElementById('palette-swatches');
+if (dot) dot.style.background = c;
+if (hexIn && document.activeElement !== hexIn) hexIn.value = c.toUpperCase();
+if (nativeIn) nativeIn.value = c;
+if (board){
+board.style.backgroundColor = 'hsl(' + Math.round(paletteHsv.h) + ',100%,50%)';
+board.setAttribute('aria-valuetext', c.toUpperCase());
+}
+if (cursor){
+cursor.style.left = Math.round(paletteHsv.s * 100) + '%';
+cursor.style.top = Math.round((1 - paletteHsv.v) * 100) + '%';
+cursor.style.background = c;
+}
+if (hueIn) hueIn.value = String(Math.round(paletteHsv.h));
+if (swatches){
+if (!swatches.children || !swatches.children.length){
+swatches.innerHTML = PALETTE_PRESETS.map(function(p){
+return '<button type="button" class="palette-swatch" data-act="palette-swatch" data-id="' +
+p.hex + '" style="background:' + p.hex + '" title="' + p.name + '" aria-label="' + p.name + '"></button>';
+}).join('');
+}
+Array.prototype.forEach.call(swatches.querySelectorAll('.palette-swatch'), function(btn){
+var on = btn.getAttribute('data-id') === c;
+btn.classList.toggle('on', on);
+btn.setAttribute('aria-pressed', String(on));
+});
+}
+}
+function pickPaletteColor(hex, keepHue){
+var c = normalizeHex(hex);
+if (!c) return;
+if (themeMode() !== 'custom') lsSet(THEME_MODE_KEY, 'custom');
+var toneChanged = applyCustomBg(c, true);
+syncPaletteUI(c, keepHue);
+if (toneChanged) renderAll();
+}
+function bindPaletteEvents(){
+if (paletteBound) return;
+paletteBound = true;
+var board = document.getElementById('palette-board');
+var hueIn = document.getElementById('palette-hue');
+var hexIn = document.getElementById('palette-hex');
+var nativeIn = document.getElementById('palette-native');
+if (board && board.addEventListener){
+var dragging = false;
+var updateFromPointer = function(e){
+var rect = board.getBoundingClientRect();
+if (!rect || !rect.width || !rect.height) return;
+var x = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+var y = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+var h = paletteHsv ? paletteHsv.h : 220;
+paletteHsv = {h: h, s: x, v: 1 - y};
+pickPaletteColor(hsvToHex(paletteHsv.h, paletteHsv.s, paletteHsv.v), true);
+};
+board.addEventListener('pointerdown', function(e){
+dragging = true;
+if (board.setPointerCapture && e.pointerId !== undefined){
+try { board.setPointerCapture(e.pointerId); } catch(err){}
+}
+updateFromPointer(e);
+});
+board.addEventListener('pointermove', function(e){
+if (dragging) updateFromPointer(e);
+});
+var endDrag = function(){ dragging = false; };
+board.addEventListener('pointerup', endDrag);
+board.addEventListener('pointercancel', endDrag);
+}
+if (hueIn && hueIn.addEventListener){
+hueIn.addEventListener('input', function(){
+var h = +hueIn.value || 0;
+var cur = paletteHsv || hexToHsv(customBgColor());
+paletteHsv = {h: h, s: cur.s, v: cur.v};
+pickPaletteColor(hsvToHex(paletteHsv.h, paletteHsv.s, paletteHsv.v), true);
+});
+}
+if (hexIn && hexIn.addEventListener){
+hexIn.addEventListener('input', function(){
+var c = normalizeHex(hexIn.value);
+if (c) pickPaletteColor(c, false);
+});
+hexIn.addEventListener('change', function(){
+var c = normalizeHex(hexIn.value);
+if (!c) hexIn.value = customBgColor().toUpperCase();
+});
+}
+if (nativeIn && nativeIn.addEventListener){
+nativeIn.addEventListener('input', function(){
+pickPaletteColor(nativeIn.value, false);
+});
+nativeIn.addEventListener('change', function(){
+pickPaletteColor(nativeIn.value, false);
+});
+}
+}
 function setThemeMode(m){
-if (m !== 'auto' && m !== 'light' && m !== 'dark') return;
+if (m !== 'auto' && m !== 'light' && m !== 'dark' && m !== 'custom') return;
 lsSet(THEME_MODE_KEY, m);
-if (m !== 'auto') lsSet('jz_theme', m);
+if (m === 'light' || m === 'dark') lsSet('jz_theme', m);
+if (m === 'custom'){
+applyCustomBg(customBgColor(), true);
+} else {
+clearCustomBg();
 applyTheme(resolveTheme(), false);
+}
 renderThemeSeg();
 renderAll();
 }
 function renderThemeSeg(){
 var seg = document.getElementById('theme-seg');
-if (!seg || !seg.querySelectorAll) return;
-selectSegment(seg, 'id', themeMode());
+var m = themeMode();
+if (seg && seg.querySelectorAll) selectSegment(seg, 'id', m);
+var pal = document.getElementById('theme-palette');
+if (pal){
+pal.hidden = m !== 'custom';
+if (m === 'custom'){
+bindPaletteEvents();
+syncPaletteUI(customBgColor(), false);
+}
+}
 }
 try {
 if (window.matchMedia){
@@ -5812,6 +6068,11 @@ ledRefreshPopup();
 ACTIONS['ob-add-acct'] = function(){ openAccountModal(); };
 ACTIONS['ob-demo'] = function(){ return loadDemo(); };
 ACTIONS['theme-mode'] = function(id){ setThemeMode(id); };
+ACTIONS['palette-swatch'] = function(id){ pickPaletteColor(id, false); };
+ACTIONS['palette-native'] = function(){
+var el = document.getElementById('palette-native');
+if (el && el.click) el.click();
+};
 (function(){
 var n = document.getElementById('tx-note');
 if (n && n.addEventListener){
