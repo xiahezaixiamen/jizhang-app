@@ -3000,6 +3000,9 @@ return c.size;
 CHANGELOG 第一条的 v 必须等于当前版本（release.py 会校验），
 所以「版本号」和「这次改了什么」永远不会对不上；只写用户看得懂的改动。 */
 var CHANGELOG = [
+{v:'149', date:'2026-12-03', items:[
+'清理缓存后显示具体释放的离线缓存空间大小、资源项数与 AI 缓存条数'
+]},
 {v:'148', date:'2026-12-03', items:[
 '数据页「体验与重置」新增「清理缓存」按钮，支持一键清理离线资源与 AI 临时缓存（不影响账本数据与个人设置）'
 ]},
@@ -3518,17 +3521,43 @@ tabById(activeTab).render();
 if (typeof ACTIONS !== 'undefined'){
 ACTIONS['clear-cache'] = async function(){
 var st = document.getElementById('cache-status');
-if (st) st.textContent = '正在清理缓存…';
-if (typeof deepseekBill !== 'undefined' && deepseekBill && deepseekBill.clearCache) deepseekBill.clearCache();
-try { sessionStorage.clear(); } catch(e){}
-var count = 0;
+if (st) st.textContent = '正在统计并清理缓存…';
+var aiCount = (typeof deepseekBill !== 'undefined' && deepseekBill && deepseekBill.clearCache) ? (deepseekBill.clearCache() || 0) : 0;
+var ssCount = 0;
+try { ssCount = sessionStorage.length || 0; sessionStorage.clear(); } catch(e){}
+var cacheItems = 0, cacheBytes = 0;
 try {
 if (typeof caches !== 'undefined' && caches.keys){
 var keys = await caches.keys();
-await Promise.all(keys.map(function(k){ return caches.delete(k).then(function(ok){ if (ok) count++; }); }));
+for (var i = 0; i < keys.length; i++){
+try {
+var c = await caches.open(keys[i]);
+var reqs = await c.keys();
+cacheItems += reqs.length;
+await Promise.all(reqs.map(async function(req){
+try {
+var res = await c.match(req);
+if (!res) return;
+var len = Number(res.headers && res.headers.get('content-length'));
+if (len > 0) cacheBytes += len;
+else if (res.blob){ var b = await res.blob(); cacheBytes += b.size || 0; }
+} catch(e){}
+}));
+} catch(e){}
+await caches.delete(keys[i]);
+}
 }
 } catch(e){}
-if (st) st.textContent = '已清理 AI 临时缓存' + (count ? '及 ' + count + ' 个离线资源缓存' : '') + '，账本数据与个人设置不受影响。';
+function fmtBytes(b){
+if (b < 1024) return b + ' B';
+if (b < 1048576) return (b / 1024).toFixed(1) + ' KB';
+return (b / 1048576).toFixed(2) + ' MB';
+}
+var parts = [];
+if (cacheItems || cacheBytes) parts.push(fmtBytes(cacheBytes) + ' 离线缓存（' + cacheItems + ' 项资源）');
+if (aiCount) parts.push(aiCount + ' 条 AI 临时缓存');
+if (ssCount) parts.push(ssCount + ' 项临时会话状态');
+if (st) st.textContent = (parts.length ? '已释放 ' + parts.join('、') : '当前没有可清理的缓存（释放 0 B）') + '，账本数据与个人设置不受影响。';
 };
 }
 ;
@@ -6567,8 +6596,10 @@ syncSettings();
 });
 function cents(value){ return Math.round(value * 100); }
 function clearAiHistory(){
+var n = readings.size;
 readings.clear();
-if (typeof expenseSearch !== 'undefined' && expenseSearch) expenseSearch.forget();
+if (typeof expenseSearch !== 'undefined' && expenseSearch) n += (expenseSearch.forget() || 0);
+return n;
 }
 function totals(stats, window){
 return {从:window.from, 至:window.to, 收入:cents(stats.income)/100,
@@ -6722,7 +6753,7 @@ return out;
 return {renderButton:renderButton, invalidateIfChanged:invalidateIfChanged,
 hasKey:function(){ return !!key; }, expenseFilter:expenseFilter,
 analyzeExpenses:analyzeExpenses, normalizeSentence:normalizeSentence,
-clearCache:function(){ resetBill(); clearAiHistory(); }};
+clearCache:function(){ resetBill(); return clearAiHistory(); }};
 })();
 ;
 var sentenceCategories = [
@@ -7278,5 +7309,5 @@ document.querySelector('#nav button[data-tab="data"]').click();
 document.getElementById('ai-key').focus();
 };
 sync();
-return {sync:sync, forget:function(){ savedFilters.clear(); savedAnalyses.clear(); clear(); }, submit:submit};
+return {sync:sync, forget:function(){ var n = savedFilters.size + savedAnalyses.size; savedFilters.clear(); savedAnalyses.clear(); clear(); return n; }, submit:submit};
 })();
