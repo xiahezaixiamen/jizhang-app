@@ -3000,6 +3000,9 @@ return c.size;
 CHANGELOG 第一条的 v 必须等于当前版本（release.py 会校验），
 所以「版本号」和「这次改了什么」永远不会对不上；只写用户看得懂的改动。 */
 var CHANGELOG = [
+{v:'148', date:'2026-12-03', items:[
+'数据页「体验与重置」新增「清理缓存」按钮，支持一键清理离线资源与 AI 临时缓存（不影响账本数据与个人设置）'
+]},
 {v:'147', date:'2026-12-03', items:[
 '升级阶段花销查询：支持金额区间、排除条件、排序、分类/账户汇总、账户别名匹配与脱敏摘要兜底分析',
 'AI 缓存持久化保存（隐私模式或清库自动清除），一句话拆账新增可选「AI 整理短句」兜底'
@@ -3511,6 +3514,22 @@ syncPeriodControls();
 stopRoll();
 ROLL_SLOTS.length = 0;
 tabById(activeTab).render();
+}
+if (typeof ACTIONS !== 'undefined'){
+ACTIONS['clear-cache'] = async function(){
+var st = document.getElementById('cache-status');
+if (st) st.textContent = '正在清理缓存…';
+if (typeof deepseekBill !== 'undefined' && deepseekBill && deepseekBill.clearCache) deepseekBill.clearCache();
+try { sessionStorage.clear(); } catch(e){}
+var count = 0;
+try {
+if (typeof caches !== 'undefined' && caches.keys){
+var keys = await caches.keys();
+await Promise.all(keys.map(function(k){ return caches.delete(k).then(function(ok){ if (ok) count++; }); }));
+}
+} catch(e){}
+if (st) st.textContent = '已清理 AI 临时缓存' + (count ? '及 ' + count + ' 个离线资源缓存' : '') + '，账本数据与个人设置不受影响。';
+};
 }
 ;
 /* ================= 渲染：算薪（实时收入计数器） ================= */
@@ -6702,7 +6721,8 @@ return out;
 }
 return {renderButton:renderButton, invalidateIfChanged:invalidateIfChanged,
 hasKey:function(){ return !!key; }, expenseFilter:expenseFilter,
-analyzeExpenses:analyzeExpenses, normalizeSentence:normalizeSentence};
+analyzeExpenses:analyzeExpenses, normalizeSentence:normalizeSentence,
+clearCache:function(){ resetBill(); clearAiHistory(); }};
 })();
 ;
 var sentenceCategories = [
