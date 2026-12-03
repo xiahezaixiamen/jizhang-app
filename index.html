@@ -12,7 +12,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="avatar-180.jpg">
 <!-- 应用版本：与 mobile/sw.js 的 CACHE 版本号同步，构建手机版时自动改写 -->
-<meta name="app-version" content="144">
+<meta name="app-version" content="145">
 <title>本地个人财务管理</title>
 <!-- 首帧前先套上主题，避免暗色用户看到一次白闪。切换逻辑在 app.js 里。 -->
 <script>try{var m=localStorage.getItem('jz_theme_mode'),d=m==='auto'?!!(window.matchMedia&&matchMedia('(prefers-color-scheme: dark)').matches):(m==='dark'||(!m&&localStorage.getItem('jz_theme')==='dark'));if(d)document.documentElement.setAttribute('data-theme','dark')}catch(e){}</script>
@@ -291,7 +291,7 @@
       <input id="expense-question" type="text" maxlength="300" autocomplete="off" enterkeyhint="search" placeholder="例如：上个月打车花了多少？" aria-describedby="expense-search-hint">
       <button class="btn btn-primary" id="expense-search-run" type="submit">查询</button>
     </form>
-    <span class="muted small" id="expense-search-hint">问题和日期参考会发给 DeepSeek。流水明细在本地查找。</span>
+    <span class="muted small" id="expense-search-hint">常见问法在本地查询。复杂问题才会连同日期参考发给 DeepSeek。</span>
     <div id="expense-search-status" role="status"></div>
     <div id="expense-search-result"></div>
   </div>
@@ -315,7 +315,7 @@
     <div id="mb-body"></div>
     <div class="bill-ai">
       <button type="button" class="btn btn-sm" id="bill-ai-run" data-act="bill-ai-run" aria-describedby="bill-ai-hint">解读本期账单</button>
-      <span class="muted small" id="bill-ai-hint">点击后向 DeepSeek 发送本期与对比期的收支、结余和分类汇总。</span>
+      <span class="muted small" id="bill-ai-hint">发送收支和重点分类摘要。相同账单可在本次打开期间复用解读。</span>
       <div id="bill-ai-result" role="status" aria-live="polite"></div>
     </div>
   </div>
@@ -548,20 +548,20 @@
   </div>
 </div>
 
-<script src="localdb.js?v=144"></script>
+<script src="localdb.js?v=145"></script>
 <script src="lib/chart.umd.min.js"></script>
 <script>
 if (typeof Chart === 'undefined') {
   document.write('<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"><\/script>');
 }
 </script>
-<script src="app.376666e0c2.js"></script><script>
+<script src="app.993a2649d2.js"></script><script>
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', function () {
     /* updateViaCache:'none' 让 sw.js 本身也绕过 HTTP 缓存（GitHub Pages 给它
        max-age=600，不绕就会卡在旧版本最多十分钟）；注册后再主动 update 一次，
        打开即检查，不必等浏览器自己想起来。 */
-    navigator.serviceWorker.register('sw.js?v=144', {updateViaCache: 'none'})
+    navigator.serviceWorker.register('sw.js?v=145', {updateViaCache: 'none'})
       .then(function (reg) { return reg.update(); })
       .catch(function () {});
   });
