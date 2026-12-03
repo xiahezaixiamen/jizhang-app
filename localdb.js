@@ -162,45 +162,65 @@
 
   /* ---------- 虚拟自动流水：定投 + 每日固定支出 ----------
    * 与 app.py 的 _expand_versions / auto_virtual 一一对应：
-   * 按日历逐日展开「一条规则」的配置版本，起始日到「今天」全覆盖，
+   * 按生效区间展开「一条规则」的配置版本，起始日到「今天」全覆盖，
    * 该规则一天至多一笔，配置变更当日按新版本算一次。
    * 固定支出按 ruleId 分组，每条规则各展开一次，同一天可以有多笔。
    * 不写库，每次读取重算。 */
-  function expandVersions(versions, asOf, build) {
-    if (!versions.length) return [];
-    var startN = dayNum(versions[0].effectiveFrom);
-    var endN = dayNum(asOf);
-    if (!isFinite(startN) || !isFinite(endN) || startN > endN) return [];
-    if (endN - startN > MAX_DAYS) startN = endN - MAX_DAYS;
-
-    var out = [], vi = 0, cur = null, n;
-    for (n = startN; n <= endN; n++) {
-      var iso = numDay(n);
-      while (vi < versions.length && versions[vi].effectiveFrom <= iso) {
-        cur = versions[vi];
-        vi += 1;
-      }
-      if (!cur || !cur.enabled || !(cur.amount > 0)) continue;
-      var md = +cur.monthlyDay || 0;
-      if (md) {
-        /* 每月固定日：当月没有这一天（如 31 号遇到 2 月）时顺延到月末 */
-        var lastDay = new Date(Date.UTC(+iso.slice(0, 4), +iso.slice(5, 7), 0)).getUTCDate();
-        if (+iso.slice(8, 10) !== Math.min(md, lastDay)) continue;
-      } else if (cur.weekdaysOnly) {
-        var wd = weekdayOf(n);
-        if (wd === 0 || wd === 6) continue;
-      }
-      var item = build(cur, iso);
-      if (item) out.push(item);
+  function versionStart(raw, first, stop) {
+    var parsed = dayNum(raw);
+    if (numDay(parsed) === raw) return parsed;
+    /* 旧日期沿用与 ISO 日期文本比较的生效边界。 */
+    while (first < stop) {
+      var mid = Math.floor((first + stop) / 2);
+      if (numDay(mid) < raw) first = mid + 1;
+      else stop = mid;
     }
-    return out;
+    return first;
+  }
+
+  function appendVersions(out, versions, asOf, build) {
+    if (!versions.length) return;
+    var end = dayNum(asOf);
+    var windowStart = Math.max(dayNum(versions[0].effectiveFrom), end - MAX_DAYS);
+    if (!isFinite(windowStart) || !isFinite(end) || windowStart > end) return;
+    var starts = versions.map(function (v) { return versionStart(v.effectiveFrom, windowStart, end + 1); });
+    starts.push(end + 1);
+    versions.forEach(function (cfg, i) {
+      if (!cfg.enabled || !(cfg.amount > 0)) return;
+      var first = Math.max(starts[i], windowStart);
+      var stop = Math.min(starts[i + 1], end + 1);
+      function append(day) {
+        var item = build(cfg, numDay(day));
+        if (item) out.push(item);
+      }
+      var monthlyDay = +cfg.monthlyDay || 0;
+      if (monthlyDay) {
+        while (first < stop) {
+          var day = new Date(first * 86400000);
+          var monthStart = first - day.getUTCDate() + 1;
+          var nextMonth = Date.UTC(day.getUTCFullYear(), day.getUTCMonth() + 1, 1) / 86400000;
+          var due = Math.min(monthStart + monthlyDay - 1, nextMonth - 1);
+          if (first <= due && due < stop) append(due);
+          first = nextMonth;
+        }
+      } else {
+        for (var n = first; n < stop; n++) {
+          if (cfg.weekdaysOnly) {
+            var wd = weekdayOf(n);
+            if (wd === 0 || wd === 6) continue;
+          }
+          append(n);
+        }
+      }
+    });
   }
 
   function buildAuto(dcaVersions, fixedVersions, accounts, asOf, skips) {
     var valid = {};
     accounts.forEach(function (a) { valid[a.id] = 1; });
 
-    var txs = expandVersions(dcaVersions, asOf, function (cur, iso) {
+    var txs = [];
+    appendVersions(txs, dcaVersions, asOf, function (cur, iso) {
       if (!valid[cur.fromId] || !valid[cur.toId] || cur.fromId === cur.toId) return null;
       return {
         date: iso, type: 'transfer', accountId: cur.fromId, toAccountId: cur.toId,
@@ -221,7 +241,7 @@
         if (a.effectiveFrom !== b.effectiveFrom) return a.effectiveFrom < b.effectiveFrom ? -1 : 1;
         return (a.id || 0) - (b.id || 0);
       });
-      txs = txs.concat(expandVersions(vs, asOf, function (cur, iso) {
+      appendVersions(txs, vs, asOf, function (cur, iso) {
         if (!valid[cur.accountId]) return null;
         return {
           date: iso, type: 'expense', accountId: cur.accountId, toAccountId: '',
@@ -230,7 +250,7 @@
           auto: true, autoKind: 'fixed', ruleId: rid,
           reimbursable: !!cur.reimbursable
         };
-      }));
+      });
     });
 
     /* 手动删掉的单笔自动流水：按 (ruleId, date) 排除，定投与固定支出同口径；
