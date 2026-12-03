@@ -518,6 +518,11 @@ var g = document.getElementById('insight-grid');
 if (g) g.innerHTML = '';
 }
 if (privacyOn){
+if (activeTab !== 'overview') renderSurplusGoal(0, ovGetCycleMode() === 'payday');
+if (document.querySelector('#modal-body #ov-goal-amount')){
+if (document.getElementById('modal-mask').classList.contains('show')) closeModal();
+document.getElementById('modal-body').textContent = '';
+}
 var watchDetail = document.getElementById('modal-mask').spendCategory;
 if (watchDetail && watchDetail.periods){
 closeModal();
@@ -1321,7 +1326,7 @@ refreshOverviewPeriod();
 function refreshOverviewPeriod(){
 renderOverviewSummary();
 if (reducedMotion()) return;
-var panels = document.querySelectorAll('.ov-hero-sub, #ov-cat-list, .ov-trends[open] .ov-surplus-cheer');
+var panels = document.querySelectorAll('.ov-hero-sub, #ov-cat-list, .ov-trends[open] .ov-saving-cards');
 Array.prototype.forEach.call(panels, function(panel){
 if (!panel.animate || !panel.getAnimations) return;
 // 连点时沿用正在入场的动画，避免卡片跳回到左端。
@@ -1476,6 +1481,7 @@ balEl.innerHTML = (privacyOn ? '' : neg ? '−' : (pos ? '+' : '')) +
 rollSpan(Math.abs(m.balance), fmtHeroAmt(moneyShort(Math.abs(m.balance))));
 }
 renderSurplusCheer(m, {isPayday:isPayday, day:payday, label:bounds.label});
+renderSurplusGoal(m.balance, isPayday);
 renderSpendRanking(m);
 document.getElementById('ov-metrics').innerHTML =
 metricCard('净资产', moneyShort(n.net), deltaText, null, rollIndex(n.net)) +
@@ -1618,6 +1624,61 @@ document.getElementById('ov-accounts').innerHTML =
 : (arch.length ? emptyBox('当前没有活跃账户，可在下方恢复已归档账户') : emptyBox('还没有账户，点击右上角「添加账户」开始'))) +
 archHtml;
 if (typeof renderOverviewExtras === 'function') renderOverviewExtras();
+}
+var SURPLUS_GOAL_KEY = 'jz_surplus_goal';
+function validSurplusGoal(value){
+var cents = Math.round(value * 100);
+return Number.isFinite(value) && value >= 0 && Number.isSafeInteger(cents) && cents / 100 === value;
+}
+function loadSurplusGoal(){
+var goal = Number(lsGet(SURPLUS_GOAL_KEY));
+return validSurplusGoal(goal) ? goal : 0;
+}
+function renderSurplusGoal(balance, isPayday){
+var box = document.getElementById('ov-goal-progress');
+var edit = document.getElementById('ov-goal-edit');
+document.getElementById('ov-goal-title').textContent = isPayday ? '本期结余目标' : '月度结余目标';
+var goal = privacyOn ? 0 : loadSurplusGoal();
+edit.textContent = goal ? '调整目标' : '设置目标';
+if (!goal){
+var note = privacyOn ? '完成率 ' + PRIVACY_MASK : '这个周期想留多少钱？设个目标就能看到进度。';
+box.innerHTML = '<div class="ov-goal-note">' + note + '</div>';
+return;
+}
+var target = Math.round(goal * 100), actual = Math.round(balance * 100);
+var saved = Math.max(0, actual);
+var percent = Math.round(saved / target * 1000) / 10;
+var rate = percent + '%';
+if (saved > 0 && percent === 0) rate = '&lt;0.1%';
+if (percent === 100 && actual !== target) rate = actual > target ? '&gt;100%' : '&lt;100%';
+var gap = actual - target;
+var message = gap > 0 ? '比目标多留 ' + money(gap / 100) :
+gap < 0 ? '距目标还差 ' + money(-gap / 100) : '刚好达成目标';
+// 超额时把整条按实际结余缩放，目标以内和多留的部分各占一段。
+var baseWidth = Math.min(saved, target) / Math.max(saved, target) * 100;
+box.innerHTML = '<div class="ov-goal-result"><span class="ov-goal-rate">完成 <b>' + rate + '</b></span>' +
+'<span>' + message + '</span></div>' +
+'<div class="ov-goal-track" aria-hidden="true"><span class="ov-goal-fill" style="width:' + baseWidth + '%"></span>' +
+(gap > 0 ? '<span class="ov-goal-extra" style="width:' + (100 - baseWidth) + '%"></span>' : '') + '</div>' +
+'<div class="ov-goal-note">实际结余 ' + money(actual / 100) + ' · 目标 ' + money(goal) + '</div>';
+}
+function openSurplusGoal(){
+if (privacyOn){ alert('先点右上角的眼睛显示金额，再设置结余目标。'); return; }
+var goal = loadSurplusGoal();
+var body = '<div class="field"><label for="ov-goal-amount">每个周期想留下多少钱（元）</label>' +
+'<input id="ov-goal-amount" type="text" inputmode="decimal" autocomplete="off" value="' + (goal || '') +
+'" placeholder="例如 2000" aria-describedby="ov-goal-help"></div>' +
+'<p class="muted small" id="ov-goal-help">按总览所选周期的实际收入减支出计算。目标会沿用到下个周期，留空保存即可取消。</p>';
+openModal('设置结余目标', body, function(){
+var raw = document.getElementById('ov-goal-amount').value.trim();
+var value = Number(raw);
+if (raw && (!/^(?:\d+(?:\.\d{0,2})?|\.\d{1,2})$/.test(raw) || !validSurplusGoal(value) || value === 0)){
+throw Error('请输入大于零的金额，最多保留两位小数');
+}
+if (raw) localStorage.setItem(SURPLUS_GOAL_KEY, String(value));
+else localStorage.removeItem(SURPLUS_GOAL_KEY);
+renderOverviewSummary();
+});
 }
 function renderSurplusCheer(m, cycleInfo){
 var el = document.getElementById('ov-surplus-cheer');
@@ -2818,7 +2879,6 @@ options: expOpt
 cpRender();
 if (typeof renderMonthlyBill === 'function') renderMonthlyBill();
 if (typeof renderHeatmap === 'function') renderHeatmap();
-if (typeof renderAchievements === 'function') renderAchievements();
 if (typeof renderWishlist === 'function') renderWishlist();
 }
 /* ================= 渲染：数据 ================= */
@@ -2843,6 +2903,10 @@ return c.size;
 CHANGELOG 第一条的 v 必须等于当前版本（release.py 会校验），
 所以「版本号」和「这次改了什么」永远不会对不上；只写用户看得懂的改动。 */
 var CHANGELOG = [
+{v:'138', date:'2026-12-03', items:[
+'总览的储蓄率旁可以设置结余目标，按实际收支查看完成率，以及距离目标还差或多留了多少钱',
+'移除分析页的记账成就徽章'
+]},
 {v:'137', date:'2026-12-03', items:[
 '月度账单可关注一个支出分类，查看环比百分比、实际差额和连续下降月数，点开即可对照两个月的明细'
 ]},
@@ -4463,7 +4527,7 @@ function exportJSON(){
 var payload = {version: 6, exported_at: new Date().toISOString(),
 data: {accounts: db.accounts, transactions: db.transactions,
 dca: db.dca, fixed: db.fixed, skips: db.skips || [],
-budgets: loadBudgets(), wishlist: loadWishlist(), salary: salLoad(), payday: cpGetDay()}};
+budgets: loadBudgets(), wishlist: loadWishlist(), salary: salLoad(), payday: cpGetDay(), surplusGoal: loadSurplusGoal()}};
 shareOrDownload('记账备份-' + today() + '.json', JSON.stringify(payload, null, 2));
 }
 /* ================= 交互：备份提醒 ================= */
@@ -4603,6 +4667,10 @@ if ('payday' in data){
 if (!Number.isInteger(data.payday) || data.payday < 1 || data.payday > 31) throw Error('发薪日应为 1 至 31 号');
 add('payday', CP_DAY_KEY, '发薪日', data.payday);
 }
+if ('surplusGoal' in data){
+if (!validSurplusGoal(data.surplusGoal)) throw Error('结余目标金额无效');
+add('surplusGoal', SURPLUS_GOAL_KEY, '结余目标', data.surplusGoal);
+}
 return settings;
 }
 async function restoreBackup(data, settings){
@@ -4640,7 +4708,7 @@ var description = data.transactions ? '流水' : '历史支出';
 var message = '这份备份含 ' + data.accounts.length + ' 个账户、' + records.length + ' 笔' + description +
 '。将覆盖本机的账户、流水、定投和固定支出规则。' +
 (settings.length ? '同时恢复：' + settings.map(function(s){ return s.label; }).join('、') + '。' : '') +
-(settings.length < 4 ? '文件未包含的本机设置会保留。' : '');
+(settings.length < 5 ? '文件未包含的本机设置会保留。' : '');
 if (!(await askConfirm(message,
 {title: '导入备份', okLabel: '覆盖导入', danger: true}))) return;
 var res = await restoreBackup(data, settings);
@@ -5892,140 +5960,6 @@ body.innerHTML =
 '</div>' +
 latteHtml;
 }
-var ACH_KEY = 'jz_badges';
-var ACH_CACHE = [];
-function loadBadgeDates(){
-try {
-var o = JSON.parse(lsGet(ACH_KEY) || '{}');
-return (o && typeof o === 'object') ? o : {};
-} catch(e){ return {}; }
-}
-function saveBadgeDates(o){ lsSet(ACH_KEY, JSON.stringify(o)); }
-function computeBadges(){
-var st = noSpendStats90();
-var t0 = st.t0, ym = st.ym;
-var dates = loadBadgeDates(), changed = false;
-var daySet = {}, noteCnt = 0, reimbCnt = 0;
-db.transactions.forEach(function(t){
-if (t.date) daySet[t.date] = 1;
-if ((t.note || '').trim()) noteCnt++;
-if (t.reimbursable) reimbCnt++;
-});
-var txDays = Object.keys(daySet).length;
-var txCount = db.transactions.length;
-var acctCount = (db.accounts || []).length;
-var fixedCount = (db.fixed || []).length;
-var m = monthStats(ym);
-var savePct = m.income > 0 ? Math.round(m.balance / m.income * 100) : 0;
-var bd = loadBudgets(), bdOn = hasBudget(bd);
-var bdOk = bdOn && m.expense > 0 && (bd.total > 0 ? m.expense <= bd.total : Object.keys(bd.cats).every(function(c){ return (m.byCat[c] || 0) <= bd.cats[c]; }));
-var dcaN = typeof dcaStats === 'function' ? dcaStats().count : 0;
-var series = buildSeries();
-var curNet = series.length ? series[series.length - 1].net : 0;
-var maxNet = series.reduce(function(mx, p){ return p.net > mx ? p.net : mx; }, -Infinity);
-var minNet = series.reduce(function(mn, p){ return p.net < mn ? p.net : mn; }, Infinity);
-var netHigh = series.length >= 2 && curNet > 0 && curNet >= maxNet - 0.005 && curNet > minNet + 0.005;
-var list = [
-{id:'first-tx', name:'初次落笔', desc:'记下第一笔账目，开启财务清晰之旅',
-svg:'<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/>',
-done: txCount >= 1, prog: txCount + ' / 1 笔'},
-{id:'tx-100', name:'百笔达人', desc:'累计手动记账笔数达到 100 笔',
-svg:'<path d="M4 6h16M4 12h16M4 18h10"/><path d="M17 16l2 2 4-4"/>',
-done: txCount >= 100, prog: txCount + ' / 100 笔'},
-{id:'days-30', name:'坚持 30 天', desc:'累计有记账记录的不同日期达到 30 天',
-svg:'<rect x="4" y="5" width="16" height="15" rx="2.5"/><path d="M8 3v4M16 3v4M4 10h16"/><path d="M9 15l2 2 4-4"/>',
-done: txDays >= 30, prog: txDays + ' / 30 天'},
-{id:'days-100', name:'百日成习', desc:'累计有记账记录的不同日期达到 100 天',
-svg:'<circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3 2"/>',
-done: txDays >= 100, prog: txDays + ' / 100 天'},
-{id:'nospend-3', name:'极简三连', desc:'近 90 天内实现连续 3 天零支出',
-svg:'<path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z"/>',
-done: st.maxStreak >= 3, prog: '最长 ' + st.maxStreak + ' / 3 天'},
-{id:'nospend-7', name:'极简一周', desc:'近 90 天内实现连续 7 天零支出',
-svg:'<path d="M12 2c2.5 3 6 5.5 6 10a6 6 0 1 1-12 0c0-4.5 3.5-7 6-10z"/>',
-done: st.maxStreak >= 7, prog: '最长 ' + st.maxStreak + ' / 7 天'},
-{id:'nospend-10', name:'月度克制', desc:'单月累计无消费日达到 10 天',
-svg:'<path d="M12 3l7 4v5c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V7l7-4z"/><path d="M9 12l2 2 4-4"/>',
-done: st.zeroCur >= 10, prog: '本月 ' + st.zeroCur + ' / 10 天'},
-{id:'save-40', name:'攒钱能手', desc:'本月储蓄率（结余 ÷ 收入）达到 40%',
-svg:'<circle cx="12" cy="12" r="8.5"/><path d="M9.5 8.8l2.5 2.7 2.5-2.7M9.2 12.2h5.6M9.2 14.8h5.6M12 11.5v5.2"/>',
-done: m.income > 0 && savePct >= 40, prog: m.income > 0 ? '当前 ' + savePct + '%' : '本月暂无收入'},
-{id:'save-60', name:'超级储蓄', desc:'本月储蓄率（结余 ÷ 收入）达到 60%',
-svg:'<path d="M12 3l7 7-7 11-7-11 7-7z"/><path d="M5 10h14"/>',
-done: m.income > 0 && savePct >= 60, prog: m.income > 0 ? '当前 ' + savePct + '%' : '本月暂无收入'},
-{id:'budget-guard', name:'预算守护', desc:'设置月度预算且本月支出未超支',
-svg:'<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4"/><circle cx="12" cy="12" r="1"/>',
-done: bdOk, prog: !bdOn ? '未设置预算' : (m.expense <= 0 ? '本月暂无支出' : (bdOk ? '守住预算' : '已超支'))},
-{id:'dca-30', name:'长期主义', desc:'每日定投累计自动结算满 30 笔',
-svg:'<path d="M4 17l5.5-5.5 3.5 3.5L20 8"/><path d="M15 8h5v5"/>',
-done: dcaN >= 30, prog: dcaN + ' / 30 笔'},
-{id:'net-high', name:'资产新高', desc:'当前净资产达到历史记录最高点',
-svg:'<path d="M12 3l2.6 5.4 6 .9-4.3 4.2 1 6-5.3-2.8-5.3 2.8 1-6-4.3-4.2 6-.9L12 3z"/>',
-done: netHigh, prog: series.length >= 2 ? (netHigh ? '已创新高' : '继续积累') : '需满 2 天记录'},
-{id:'acct-3', name:'资产布局', desc:'建立 3 个及以上账户进行资金分类管理',
-svg:'<rect x="3" y="6" width="18" height="12" rx="2.5"/><path d="M3 10h18M7 14h4"/>',
-done: acctCount >= 3, prog: acctCount + ' / 3 个账户'},
-{id:'fixed-1', name:'自动管家', desc:'配置至少 1 条固定支出或月付自动入账规则',
-svg:'<path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 4v5h-5"/>',
-done: fixedCount >= 1, prog: fixedCount + ' / 1 条规则'},
-{id:'reimb-pro', name:'报销达人', desc:'使用「公司报销」标记清晰区分垫付支出',
-svg:'<path d="M6 3h12v18l-3-2-3 2-3-2-3 2V3z"/><path d="M9 8h6M9 12h6"/>',
-done: reimbCnt >= 1, prog: reimbCnt + ' / 1 笔'},
-{id:'note-50', name:'细水长流', desc:'累计有 50 笔及以上账目写有清晰备注',
-svg:'<path d="M5 4h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z"/><path d="M8 9h8M8 13h8M8 17h5"/>',
-done: noteCnt >= 50, prog: noteCnt + ' / 50 笔'}
-];
-if (!dates._v3){
-delete dates['nospend-3'];
-delete dates['nospend-7'];
-delete dates['nospend-10'];
-delete dates['budget-guard'];
-delete dates['net-high'];
-dates._v3 = 1;
-changed = true;
-}
-list.forEach(function(b){
-if (b.done && !dates[b.id]){ dates[b.id] = t0; changed = true; }
-b.unlockedAt = dates[b.id] || '';
-b.unlocked = !!(b.done || b.unlockedAt);
-});
-if (changed) saveBadgeDates(dates);
-return list;
-}
-function renderAchievements(){
-var body = document.getElementById('ach-body');
-var cnt = document.getElementById('ach-count');
-if (!body) return;
-ACH_CACHE = computeBadges();
-var okN = ACH_CACHE.filter(function(b){ return b.unlocked; }).length;
-if (cnt) cnt.textContent = okN + ' / ' + ACH_CACHE.length + ' 已解锁';
-body.innerHTML = '<div class="ach-grid">' + ACH_CACHE.map(function(b){
-var sub = b.unlocked
-? (b.unlockedAt ? b.unlockedAt.slice(5) + ' 解锁' : '已解锁')
-: (privacyOn ? '未解锁' : b.prog);
-return '<button type="button" class="ach-item' + (b.unlocked ? ' on' : '') +
-'" data-act="ach-detail" data-id="' + b.id + '">' +
-'<span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' +
-b.svg + '</svg></span>' +
-'<span class="nm">' + esc(b.name) + '</span>' +
-'<span class="sub">' + esc(sub) + '</span></button>';
-}).join('') + '</div>';
-}
-function openBadgeDetail(id){
-var b = ACH_CACHE.filter(function(x){ return x.id === id; })[0];
-if (!b) return;
-var body = '<div style="text-align:center;padding:6px 0 4px">' +
-'<div class="ach-item' + (b.unlocked ? ' on' : '') + '" style="display:inline-flex;pointer-events:none;padding:14px 20px">' +
-'<span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' +
-b.svg + '</svg></span>' +
-'<span class="nm">' + esc(b.name) + '</span>' +
-'<span class="sub">' + (b.unlocked ? (b.unlockedAt ? b.unlockedAt + ' 解锁' : '已解锁') : '未解锁') + '</span>' +
-'</div>' +
-'<p class="muted" style="margin:14px 0 4px;font-size:13px;color:var(--text)">' + esc(b.desc) + '</p>' +
-'<p class="muted small" style="margin:0">' + (privacyOn ? '隐私模式已开启' : '当前进度：' + esc(b.prog)) + '</p>' +
-'</div>';
-openModal('成就详情', body, function(){ return true; }, '关闭', true, 'btn');
-}
 var WISH_KEY = 'jz_wishlist';
 function loadWishlist(){
 try {
@@ -6286,7 +6220,6 @@ ACTIONS['hm-day'] = function(id, el){
 var d = el ? el.getAttribute('data-date') : '';
 if (d && typeof ledOpenDay === 'function') ledOpenDay(d);
 };
-ACTIONS['ach-detail'] = function(id){ openBadgeDetail(id); };
 ACTIONS['wish-add'] = function(){ openWishModal(null); };
 ACTIONS['wish-edit'] = function(id){ openWishModal(id); };
 ACTIONS['wish-del'] = function(id){
