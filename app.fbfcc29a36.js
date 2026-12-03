@@ -2630,6 +2630,7 @@ function cpPreset(offset){
 cpAutoRange = true;
 cpSetPeriod(monthShift(periodKey(),offset || 0));
 cpRender();
+if (typeof revealPanel === 'function') revealPanel(document.getElementById('cp-chart-box'));
 }
 function cpShift(delta){
 var fi = document.getElementById('cp-from'), ti = document.getElementById('cp-to');
@@ -2643,6 +2644,7 @@ input.value = fmtISODate(calcAnchorDate(date.getFullYear(),date.getMonth()+delta
 });
 }
 cpRender();
+if (typeof revealPanel === 'function') revealPanel(document.getElementById('cp-chart-box'));
 }
 function cpStats(from, to){
 return calcRangeStats(from, to, {detail: true});
@@ -3000,6 +3002,9 @@ return c.size;
 CHANGELOG 第一条的 v 必须等于当前版本（release.py 会校验），
 所以「版本号」和「这次改了什么」永远不会对不上；只写用户看得懂的改动。 */
 var CHANGELOG = [
+{v:'153', date:'2026-12-03', items:[
+'新增全局平滑过渡动效：切换页面、展开折叠面板、查询/筛选结果及状态反馈均统一采用轻柔渐显入场'
+]},
 {v:'152', date:'2026-12-03', items:[
 '优化数据页按钮布局：统一采用等宽网格对齐，合并数据规模与清理缓存为「数据与缓存」卡片，并将「重置数据」危险操作单独分组'
 ]},
@@ -5166,6 +5171,12 @@ try { if (typeof navigator !== 'undefined' && navigator.vibrate) navigator.vibra
 function reducedMotion(){
 try { return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches); }
 catch(e){ return false; }
+}
+function revealPanel(el){
+if (!el || reducedMotion() || !el.animate || !el.getAnimations) return;
+el.getAnimations().forEach(function(a){ if (a.id === 'data-reveal') a.cancel(); });
+el.animate([{opacity:.35, transform:'translateY(5px)'}, {opacity:1, transform:'none'}],
+{id:'data-reveal', duration:220, easing:'cubic-bezier(.22,1,.36,1)'});
 }
 function calcExpr(raw){
 var s = String(raw == null ? '' : raw).replace(/\s+/g, '')
