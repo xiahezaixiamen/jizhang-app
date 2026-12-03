@@ -3011,6 +3011,9 @@ return c.size;
 CHANGELOG 第一条的 v 必须等于当前版本（release.py 会校验），
 所以「版本号」和「这次改了什么」永远不会对不上；只写用户看得懂的改动。 */
 var CHANGELOG = [
+{v:'159', date:'2026-12-03', items:[
+'阶段花销查询与 AI 消费分析升级为弹窗/底部抽屉展示，内含汇总 KPI、分组构成与分页明细，分析页仅保留简洁摘要与再次查看入口'
+]},
 {v:'158', date:'2026-12-03', items:[
 '修复心愿单展开与收起动画末尾卡片跳动、抖动及内容闪烁的问题'
 ]},
@@ -7867,6 +7870,64 @@ return '<div class="expense-match"><span>' + esc(t.note || t.category || '支出
 search.shown += next.length;
 document.getElementById('expense-match-more').hidden = search.shown >= matches.rows.length;
 }
+function openExpenseModal(title, html, onOpened){
+if (privacyOn) return false;
+if (typeof openModal !== 'function' || !document.getElementById('modal-mask')) return false;
+openModal(title, html, function(){ closeModal(); }, '知道了', true);
+if (typeof onOpened === 'function') onOpened();
+return true;
+}
+function renderMatchModal(state){
+if (!state || !state.matches) return false;
+var matches = state.matches;
+var groupsHtml = '';
+if (matches.groups && matches.groups.length){
+groupsHtml = '<div class="ai-panel"><div class="ai-panel-head"><span>分组汇总</span><span class="muted small">' + matches.groups.length + ' 项</span></div>' +
+'<div class="expense-groups">' + matches.groups.map(function(g){
+var pct = matches.total > 0 ? Math.round(g.total / matches.total * 100) : 0;
+return '<div class="expense-group-row"><span>' + esc(g.name) + ' <small class="muted">(' + g.count + ' 笔 · ' + pct + '%)</small></span><strong>' + esc(money(g.total)) + '</strong></div>';
+}).join('') + '</div></div>';
+}
+var tagsHtml = '<div class="ai-dash-tags">' + (state.filters || []).map(function(t){ return '<span>' + esc(t) + '</span>'; }).join('') + '</div>';
+var avg = matches.rows.length ? matches.total / matches.rows.length : 0;
+var html = '<div class="bill-ai-dash expense-modal">' +
+tagsHtml +
+'<div class="ai-kpi-grid expense-kpi-grid">' +
+'<div class="ai-kpi"><span class="ai-kpi-lab">合计支出</span><b class="ai-kpi-val">' + esc(money(matches.total)) + '</b><span class="ai-kpi-sub">共 ' + matches.rows.length + ' 笔</span></div>' +
+'<div class="ai-kpi"><span class="ai-kpi-lab">笔均支出</span><b class="ai-kpi-val">' + esc(money(avg)) + '</b><span class="ai-kpi-sub">' + (matches.rows.length > pageSize ? '分页展示' : '已全部列出') + '</span></div>' +
+'</div>' +
+groupsHtml +
+'<div class="ai-panel">' +
+'<div class="ai-panel-head"><span>支出明细</span><span class="muted small">' + matches.rows.length + ' 笔</span></div>' +
+'<div id="expense-match-list"></div>' +
+'<button type="button" class="btn btn-sm" id="expense-match-more" data-act="expense-match-more">显示更多</button>' +
+'</div>' +
+'</div>';
+state.shown = 0;
+return openExpenseModal('阶段花销查询', html, showMore);
+}
+function renderAnalyzeModal(state){
+if (!state || !state.analyze) return false;
+var a = state.analyze;
+var cats = (a.groups || []).slice(0, 5);
+var catHtml = cats.length
+? '<div class="ai-panel"><div class="ai-panel-head"><span>主要分类构成</span><span class="muted small">' + a.groups.length + ' 个分类</span></div>' +
+'<div class="expense-groups">' + cats.map(function(g){
+var pct = a.total > 0 ? Math.round(g.金额 / a.total * 100) : 0;
+return '<div class="expense-group-row"><span>' + esc(g.分类) + ' <small class="muted">(' + g.笔数 + ' 笔 · ' + pct + '%)</small></span><strong>' + esc(money(g.金额)) + '</strong></div>';
+}).join('') + '</div></div>'
+: '';
+var html = '<div class="bill-ai-dash expense-modal">' +
+'<div class="ai-dash-meta"><span class="ai-dash-range">' + esc(a.from + ' ~ ' + a.to) + '</span>' +
+'<div class="ai-dash-tags"><span>共 ' + a.count + ' 笔</span><span>合计 ' + esc(money(a.total)) + '</span></div></div>' +
+catHtml +
+'<div class="ai-panel ai-insight-card">' +
+'<div class="ai-panel-head"><span class="ai-brand"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l2.2 6.8L21 12l-6.8 2.2L12 21l-2.2-6.8L3 12l6.8-2.2z"/></svg>AI 消费分析</span><span class="ai-chip">DeepSeek</span></div>' +
+'<div class="expense-ai-answer">' + esc(a.answer).replace(/\n/g, '<br>') + '</div>' +
+'</div>' +
+'</div>';
+return openExpenseModal('阶段花销 AI 分析', html);
+}
 function showMatches(state, f){
 var matches = lookup(f);
 var filters = [f.from + ' 至 ' + f.to];
@@ -7886,17 +7947,10 @@ status.textContent = filters.join(' · ') + (matches.rows.length ?
 '，未找到符合条件的支出。');
 if (!matches.rows.length) return;
 state.matches = matches;
+state.filters = filters;
 state.shown = 0;
-var groupsHtml = '';
-if (matches.groups && matches.groups.length){
-groupsHtml = '<div class="expense-groups">' + matches.groups.map(function(g){
-var pct = matches.total > 0 ? Math.round(g.total / matches.total * 100) : 0;
-return '<div class="expense-group-row"><span>' + esc(g.name) + ' <small class="muted">(' + g.count + ' 笔 · ' + pct + '%)</small></span><strong>' + esc(money(g.total)) + '</strong></div>';
-}).join('') + '</div>';
-}
-result.innerHTML = groupsHtml + '<details open><summary>查看 ' + matches.rows.length + ' 笔明细</summary>' +
-'<div id="expense-match-list"></div><button type="button" class="btn btn-sm" id="expense-match-more" data-act="expense-match-more">显示更多</button></details>';
-showMore();
+result.innerHTML = '<button type="button" class="btn btn-sm" data-act="expense-open-modal">查看查询结果</button>';
+renderMatchModal(state);
 }
 function buildAnalysisData(range){
 var matches = lookup({from:range.from, to:range.to, categories:[], keywords:[], account:'', groupBy:'category'});
@@ -7937,7 +7991,9 @@ if (search !== state) return;
 rememberAiResult && savedAnalyses.set(sig, answer);
 }
 status.textContent = range.from + ' 至 ' + range.to + '（共 ' + built.count + ' 笔，合计 ' + money(built.total) + '）· AI 分析：';
-result.innerHTML = '<div class="expense-ai-answer">' + esc(answer).replace(/\n/g, '<br>') + '</div>';
+state.analyze = {from:range.from, to:range.to, count:built.count, total:built.total, groups:built.payload.分类汇总, answer:answer};
+result.innerHTML = '<button type="button" class="btn btn-sm" data-act="expense-open-modal">查看分析结果</button>';
+renderAnalyzeModal(state);
 }
 async function submit(){
 sync();
@@ -7982,6 +8038,12 @@ sync();
 document.getElementById('expense-search-form').addEventListener('submit', function(e){ e.preventDefault(); submit(); });
 question.addEventListener('input', function(){ clear(); sync(); });
 ACTIONS['expense-match-more'] = showMore;
+ACTIONS['expense-open-modal'] = function(){
+sync();
+if (!search) return;
+if (search.matches) renderMatchModal(search);
+else if (search.analyze) renderAnalyzeModal(search);
+};
 ACTIONS['expense-go-key'] = function(){
 document.querySelector('#nav button[data-tab="data"]').click();
 document.getElementById('ai-key').focus();
