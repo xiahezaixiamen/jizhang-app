@@ -427,6 +427,10 @@ return {income:inc, expense:exp, count:expCnt, auto:auto, cats:cats, list:list, 
 配色全部挂在 CSS 变量上，这里只切 html[data-theme]，再让图表重新读一遍颜色。
 默认浅色；用户切过就记在本地，下次由 head 里的内联脚本在首帧前恢复。 */
 var THEME_KEY = 'jz_theme';
+var THEME_MODE_KEY = 'jz_theme_mode';
+var THEME_CUSTOM_BG_KEY = 'jz_theme_custom_bg';
+var THEME_CUSTOM_PERSIST_KEY = 'jz_theme_custom_persist';
+var DEFAULT_CUSTOM_BG = '#eef2f6';
 function cssv(name, fallback){
 try {
 var v = getComputedStyle(document.documentElement).getPropertyValue(name);
@@ -3007,6 +3011,9 @@ return c.size;
 CHANGELOG 第一条的 v 必须等于当前版本（release.py 会校验），
 所以「版本号」和「这次改了什么」永远不会对不上；只写用户看得懂的改动。 */
 var CHANGELOG = [
+{v:'156', date:'2026-12-03', items:[
+'修复关闭重开页面后自定义背景色被重置的问题，并在自定义调色板新增「持久化保存」开关（支持设为持久保留或仅本次生效预览）'
+]},
 {v:'155', date:'2026-12-03', items:[
 '外观设置新增「自定义」按钮与背景调色板，支持画布选色、色相调节、预设色块与系统取色器，自动适配深浅文字对比度，并纳入 JSON 备份与恢复'
 ]},
@@ -4726,7 +4733,7 @@ var payload = {version: 6, exported_at: new Date().toISOString(),
 data: {accounts: db.accounts, transactions: db.transactions,
 dca: db.dca, fixed: db.fixed, skips: db.skips || [],
 budgets: loadBudgets(), wishlist: loadWishlist(), salary: salLoad(), payday: cpGetDay(), cycleMode: ovGetCycleMode(), surplusGoal: loadSurplusGoal(),
-themeMode: themeMode(), customBg: customBgColor()}};
+themeMode: persistedThemeMode(), customBg: persistedCustomBg()}};
 shareOrDownload('记账备份-' + today() + '.json', JSON.stringify(payload, null, 2));
 }
 /* ================= 交互：备份提醒 ================= */
@@ -4932,7 +4939,9 @@ cpDayMem = data.payday;
 document.getElementById('cp-day').value = String(data.payday);
 }
 if ('themeMode' in data || 'customBg' in data){
-var tm = themeMode();
+if (data.themeMode === 'custom') lsSet(THEME_CUSTOM_PERSIST_KEY, '1');
+if (typeof resetSessionTheme === 'function') resetSessionTheme();
+var tm = persistedThemeMode();
 if (tm === 'light' || tm === 'dark') lsSet(THEME_KEY, tm);
 applyTheme(resolveTheme(), false);
 renderThemeSeg();
@@ -5743,9 +5752,6 @@ renderHeroExtras();
 if (typeof console !== 'undefined') console.warn('概览补充渲染失败', e);
 }
 }
-var THEME_MODE_KEY = 'jz_theme_mode';
-var THEME_CUSTOM_BG_KEY = 'jz_theme_custom_bg';
-var DEFAULT_CUSTOM_BG = '#eef2f6';
 var PALETTE_PRESETS = [
 {hex: '#f5f5f7', name: '经典浅灰'},
 {hex: '#f8f5f0', name: '暖白米色'},
@@ -5760,6 +5766,9 @@ var PALETTE_PRESETS = [
 ];
 var paletteHsv = null;
 var paletteBound = false;
+var sessionThemeMode = null;
+var sessionCustomBg = '';
+var prevPersistedMode = null;
 function normalizeHex(str){
 if (typeof str !== 'string') return '';
 var s = str.trim();
@@ -5813,8 +5822,24 @@ var rgb = hexToRgb(hex);
 if (!rgb) return false;
 return (0.299 * rgb.r + 0.587 * rgb.g + 0.114 * rgb.b) / 255 < 0.5;
 }
-function customBgColor(){
+function isCustomPersist(){
+return lsGet(THEME_CUSTOM_PERSIST_KEY) !== '0';
+}
+function resetSessionTheme(){
+sessionThemeMode = null;
+sessionCustomBg = '';
+}
+function persistedThemeMode(){
+var m = lsGet(THEME_MODE_KEY);
+if (m === 'auto' || m === 'light' || m === 'dark' || m === 'custom') return m;
+return lsGet('jz_theme') === 'dark' ? 'dark' : 'light';
+}
+function persistedCustomBg(){
 return normalizeHex(lsGet(THEME_CUSTOM_BG_KEY)) || DEFAULT_CUSTOM_BG;
+}
+function customBgColor(){
+if (sessionThemeMode === 'custom' && normalizeHex(sessionCustomBg)) return sessionCustomBg;
+return persistedCustomBg();
 }
 function setRootVar(name, val){
 var root = document.documentElement;
@@ -5838,6 +5863,7 @@ if (rgb) setRootVar('--header-bg', 'rgba(' + rgb.r + ',' + rgb.g + ',' + rgb.b +
 return c;
 }
 function clearCustomBg(){
+resetSessionTheme();
 var root = document.documentElement;
 if (root.removeAttribute) root.removeAttribute('data-custom-bg');
 removeRootVar('--bg');
@@ -5852,9 +5878,8 @@ applyTheme(nextDark ? 'dark' : 'light', false);
 return prevDark !== nextDark;
 }
 function themeMode(){
-var m = lsGet(THEME_MODE_KEY);
-if (m === 'auto' || m === 'light' || m === 'dark' || m === 'custom') return m;
-return lsGet('jz_theme') === 'dark' ? 'dark' : 'light';
+if (sessionThemeMode === 'custom') return 'custom';
+return persistedThemeMode();
 }
 function systemDark(){
 try { return !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches); }
@@ -5880,6 +5905,9 @@ var board = document.getElementById('palette-board');
 var cursor = document.getElementById('palette-cursor');
 var hueIn = document.getElementById('palette-hue');
 var swatches = document.getElementById('palette-swatches');
+var persistIn = document.getElementById('palette-persist-toggle');
+var persistHint = document.getElementById('palette-persist-hint');
+var persistOn = isCustomPersist();
 if (dot) dot.style.background = c;
 if (hexIn && document.activeElement !== hexIn) hexIn.value = c.toUpperCase();
 if (nativeIn) nativeIn.value = c;
@@ -5893,6 +5921,10 @@ cursor.style.top = Math.round((1 - paletteHsv.v) * 100) + '%';
 cursor.style.background = c;
 }
 if (hueIn) hueIn.value = String(Math.round(paletteHsv.h));
+if (persistIn) persistIn.checked = persistOn;
+if (persistHint){
+persistHint.textContent = persistOn ? '关闭重开后保持此背景色' : '仅本次生效，重开恢复原外观';
+}
 if (swatches){
 if (!swatches.children || !swatches.children.length){
 swatches.innerHTML = PALETTE_PRESETS.map(function(p){
@@ -5907,11 +5939,40 @@ btn.setAttribute('aria-pressed', String(on));
 });
 }
 }
+function setCustomPersist(on){
+on = !!on;
+lsSet(THEME_CUSTOM_PERSIST_KEY, on ? '1' : '0');
+if (themeMode() === 'custom'){
+var cur = customBgColor();
+if (on){
+resetSessionTheme();
+lsSet(THEME_MODE_KEY, 'custom');
+lsSet(THEME_CUSTOM_BG_KEY, cur);
+} else {
+sessionThemeMode = 'custom';
+sessionCustomBg = cur;
+var back = (prevPersistedMode && prevPersistedMode !== 'custom') ? prevPersistedMode : 'auto';
+lsSet(THEME_MODE_KEY, back);
+if (back === 'light' || back === 'dark') lsSet(THEME_KEY, back);
+}
+}
+syncPaletteUI(customBgColor(), true);
+}
 function pickPaletteColor(hex, keepHue){
 var c = normalizeHex(hex);
 if (!c) return;
-if (themeMode() !== 'custom') lsSet(THEME_MODE_KEY, 'custom');
-var toneChanged = applyCustomBg(c, true);
+var persist = isCustomPersist();
+var toneChanged;
+if (persist){
+resetSessionTheme();
+lsSet(THEME_MODE_KEY, 'custom');
+toneChanged = applyCustomBg(c, true);
+} else {
+if (persistedThemeMode() !== 'custom') prevPersistedMode = persistedThemeMode();
+sessionThemeMode = 'custom';
+sessionCustomBg = c;
+toneChanged = applyCustomBg(c, false);
+}
 syncPaletteUI(c, keepHue);
 if (toneChanged) renderAll();
 }
@@ -5922,6 +5983,7 @@ var board = document.getElementById('palette-board');
 var hueIn = document.getElementById('palette-hue');
 var hexIn = document.getElementById('palette-hex');
 var nativeIn = document.getElementById('palette-native');
+var persistIn = document.getElementById('palette-persist-toggle');
 if (board && board.addEventListener){
 var dragging = false;
 var updateFromPointer = function(e){
@@ -5973,14 +6035,32 @@ nativeIn.addEventListener('change', function(){
 pickPaletteColor(nativeIn.value, false);
 });
 }
+if (persistIn && persistIn.addEventListener){
+persistIn.addEventListener('change', function(){
+setCustomPersist(persistIn.checked);
+});
+}
 }
 function setThemeMode(m){
 if (m !== 'auto' && m !== 'light' && m !== 'dark' && m !== 'custom') return;
-lsSet(THEME_MODE_KEY, m);
-if (m === 'light' || m === 'dark') lsSet('jz_theme', m);
 if (m === 'custom'){
-applyCustomBg(customBgColor(), true);
+var prev = persistedThemeMode();
+if (prev !== 'custom') prevPersistedMode = prev;
+var bg = customBgColor();
+if (isCustomPersist()){
+resetSessionTheme();
+lsSet(THEME_MODE_KEY, 'custom');
+applyCustomBg(bg, true);
 } else {
+sessionThemeMode = 'custom';
+sessionCustomBg = bg;
+applyCustomBg(bg, false);
+}
+} else {
+prevPersistedMode = m;
+resetSessionTheme();
+lsSet(THEME_MODE_KEY, m);
+if (m === 'light' || m === 'dark') lsSet(THEME_KEY, m);
 clearCustomBg();
 applyTheme(resolveTheme(), false);
 }
@@ -6116,6 +6196,7 @@ if (dy > 90) closeModal();
 mask.addEventListener('touchend', end);
 mask.addEventListener('touchcancel', end);
 })();
+applyTheme(resolveTheme(), false);
 requestPersist();
 ;
 function openReimbIncomeModal(total, count, month, periodLabel){
