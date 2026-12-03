@@ -3011,6 +3011,10 @@ return c.size;
 CHANGELOG 第一条的 v 必须等于当前版本（release.py 会校验），
 所以「版本号」和「这次改了什么」永远不会对不上；只写用户看得懂的改动。 */
 var CHANGELOG = [
+{v:'157', date:'2026-12-03', items:[
+'升级本期账单 AI 解读为可视化数据复盘面板：新增核心 KPI 3 格卡片、预算执行仪表条、SVG 支出结构环形图、大额支出 Top 3、变动最大分类对比柱条及结构化三段复盘卡片',
+'优化心愿单展开与收起动效：新增平滑下拉与渐显过渡动画，支持中途点击无缝反向切换'
+]},
 {v:'156', date:'2026-12-03', items:[
 '修复关闭重开页面后自定义背景色被重置的问题，并在自定义调色板新增「持久化保存」开关（支持设为持久保留或仅本次生效预览）'
 ]},
@@ -6780,6 +6784,92 @@ if (typeof openQuickModal === 'function'){
 openQuickModal({amount: cur.price, cat: cur.category || '购物', note: cur.name});
 }
 };
+var wishFoldBound = false;
+function bindWishFoldAnim(){
+if (wishFoldBound) return;
+var details = document.getElementById('wish-card');
+if (!details || !details.querySelector) return;
+var summary = details.querySelector('.wish-sum');
+var body = document.getElementById('wish-body');
+if (!summary || !body || !summary.addEventListener) return;
+wishFoldBound = true;
+var cardAnim = null, bodyAnim = null, state = '';
+function reducedMotion(){
+try { return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches); }
+catch(e){ return false; }
+}
+function borderY(){
+try {
+var cs = getComputedStyle(details);
+return (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0);
+} catch(e){ return 0; }
+}
+function clearAnims(){
+if (cardAnim){ try { cardAnim.cancel(); } catch(e){} cardAnim = null; }
+if (bodyAnim){ try { bodyAnim.cancel(); } catch(e){} bodyAnim = null; }
+}
+function finish(isOpen){
+cardAnim = null;
+bodyAnim = null;
+state = '';
+details.open = isOpen;
+details.classList.remove('is-closing');
+details.classList.remove('is-animating');
+}
+summary.addEventListener('click', function(e){
+if (reducedMotion() || typeof details.animate !== 'function') return;
+e.preventDefault();
+var ease = 'cubic-bezier(0.22, 1, 0.36, 1)';
+var bY = borderY();
+var wantOpen = state === 'closing' || (!state && !details.open);
+if (wantOpen){
+var curH = details.offsetHeight;
+clearAnims();
+details.classList.remove('is-closing');
+details.classList.add('is-animating');
+details.open = true;
+var startH = curH || (summary.offsetHeight + bY);
+var endH = summary.offsetHeight + body.offsetHeight + bY;
+if (endH <= startH){ finish(true); return; }
+state = 'expanding';
+var anim = details.animate(
+[{height: startH + 'px'}, {height: endH + 'px'}],
+{duration: 340, easing: ease}
+);
+cardAnim = anim;
+if (typeof body.animate === 'function'){
+bodyAnim = body.animate(
+[{opacity: 0, transform: 'translateY(-8px)'}, {opacity: 1, transform: 'translateY(0)'}],
+{duration: 300, easing: ease}
+);
+}
+anim.onfinish = function(){ if (cardAnim === anim) finish(true); };
+anim.oncancel = function(){ if (cardAnim === anim) state = ''; };
+} else {
+var fromH = details.offsetHeight;
+clearAnims();
+var toH = summary.offsetHeight + bY;
+if (fromH <= toH){ finish(false); return; }
+state = 'closing';
+details.classList.add('is-animating');
+details.classList.add('is-closing');
+var closeAnim = details.animate(
+[{height: fromH + 'px'}, {height: toH + 'px'}],
+{duration: 280, easing: ease}
+);
+cardAnim = closeAnim;
+if (typeof body.animate === 'function'){
+bodyAnim = body.animate(
+[{opacity: 1, transform: 'translateY(0)'}, {opacity: 0, transform: 'translateY(-6px)'}],
+{duration: 220, easing: ease}
+);
+}
+closeAnim.onfinish = function(){ if (cardAnim === closeAnim) finish(false); };
+closeAnim.oncancel = function(){ if (cardAnim === closeAnim) state = ''; };
+}
+});
+}
+bindWishFoldAnim();
 ;
 function rememberAiResult(cache, id, value){
 if (cache.size >= 16 && !cache.has(id)) cache.delete(cache.keys().next().value);
@@ -6869,12 +6959,172 @@ else if (!key) runButton.textContent = '设置 DeepSeek Key';
 else if (pending) runButton.textContent = '正在解读…';
 else runButton.textContent = bill && bill.done ? '查看本期解读' : '解读本期账单';
 }
-function openBillReadingModal(text){
-if (typeof openModal !== 'function' || !document.getElementById('modal-mask')) return false;
-var safe = typeof esc === 'function' ? esc : function(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); };
+function fmtYuan(n){
+if (typeof money === 'function') return money(n);
+var v = Number(n) || 0;
+return (v < 0 ? '-¥' : '¥') + Math.abs(v).toFixed(2);
+}
+function buildBillDashboard(text, facts){
+var safe = typeof esc === 'function' ? esc : function(s){
+return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+};
+var getCatColor = typeof catColor === 'function' ? catColor : function(){ return '#0071e3'; };
+var getCatIcon = typeof catIcon === 'function' ? catIcon : function(){ return ''; };
+var cur = facts && facts.本期 ? facts.本期 : {从:'', 至:'', 收入:0, 支出:0, 结余:0, 储蓄率百分比:null};
+var hasPrev = !!(facts && facts.对比期);
+var expDelta = hasPrev && facts.支出变化 !== null ? facts.支出变化 : null;
+var expDeltaHtml = '';
+if (expDelta !== null){
+if (Math.abs(expDelta) < 0.005) expDeltaHtml = '<span class="ai-kpi-sub">与上期持平</span>';
+else expDeltaHtml = '<span class="ai-kpi-sub ' + (expDelta > 0 ? 'is-up' : 'is-down') + '">' +
+(expDelta > 0 ? '较上期 ↑ +' : '较上期 ↓ -') + safe(fmtYuan(Math.abs(expDelta))) + '</span>';
+} else {
+expDeltaHtml = '<span class="ai-kpi-sub">收入 ' + safe(fmtYuan(cur.收入)) + '</span>';
+}
+var balSub = cur.储蓄率百分比 !== null
+? '<span class="ai-kpi-sub">储蓄率 ' + safe(cur.储蓄率百分比) + '%</span>'
+: '<span class="ai-kpi-sub">收入 ' + safe(fmtYuan(cur.收入)) + '</span>';
+var balCls = cur.结余 > 0 ? ' is-pos' : (cur.结余 < 0 ? ' is-neg' : '');
+var rangeText = (cur.从 && cur.至) ? (cur.从 + ' ~ ' + cur.至.slice(5)) : '';
+var metaTags = [];
+if (facts && facts.账期) metaTags.push(facts.账期);
+if (facts && facts.比较范围) metaTags.push(facts.比较范围);
+if (facts && facts.剔除公司报销) metaTags.push('不含报销');
+var html = '<div class="bill-ai-dash">';
+html += '<div class="ai-dash-meta">' +
+(rangeText ? '<span class="ai-dash-range">' + safe(rangeText) + '</span>' : '') +
+'<div class="ai-dash-tags">' + metaTags.map(function(t){ return '<span>' + safe(t) + '</span>'; }).join('') + '</div>' +
+'</div>';
+/* 核心 KPI 3 格 */
+html += '<div class="ai-kpi-grid">' +
+'<div class="ai-kpi"><span class="ai-kpi-lab">本期支出</span><b class="ai-kpi-val">' + safe(fmtYuan(cur.支出)) + '</b>' + expDeltaHtml + '</div>' +
+'<div class="ai-kpi"><span class="ai-kpi-lab">本期结余</span><b class="ai-kpi-val' + balCls + '">' + safe(fmtYuan(cur.结余)) + '</b>' + balSub + '</div>' +
+'<div class="ai-kpi"><span class="ai-kpi-lab">日均支出</span><b class="ai-kpi-val">' + safe(fmtYuan(facts ? facts.日均支出 : 0)) + '</b><span class="ai-kpi-sub">共 ' + safe(facts ? facts.支出笔数 : 0) + ' 笔支出</span></div>' +
+'</div>';
+/* 预算执行条 */
+if (facts && facts.预算执行 && facts.预算执行.总预算 > 0){
+var bp = Math.max(0, Number(facts.预算执行.已用百分比) || 0);
+var bCls = bp > 100 ? 'is-over' : (bp >= 80 ? 'is-warn' : 'is-ok');
+html += '<div class="ai-panel ai-budget-card">' +
+'<div class="ai-panel-head"><span>总预算执行</span><b class="ai-badge ' + bCls + '">' + safe(bp) + '%</b></div>' +
+'<div class="ai-prog-track"><i class="' + bCls + '" style="width:' + Math.min(100, bp) + '%"></i></div>' +
+'<div class="ai-panel-foot"><span>已支出 ' + safe(fmtYuan(cur.支出)) + '</span><span>总预算 ' + safe(fmtYuan(facts.预算执行.总预算)) + '</span></div>' +
+'</div>';
+}
+/* 支出结构：SVG 环形图 + 水平条形榜 */
+var allCats = (facts && Array.isArray(facts.全部分类)) ? facts.全部分类 : [];
+if (allCats.length && cur.支出 > 0){
+var displayCats = allCats.slice(0, 5);
+if (allCats.length > 5){
+var restAmt = 0;
+for (var ri = 5; ri < allCats.length; ri++) restAmt += (Number(allCats[ri].金额) || 0);
+restAmt = Math.round(restAmt * 100) / 100;
+if (restAmt > 0){
+displayCats.push({分类:'其余分类', 金额:restAmt, 占比百分比:Math.max(1, Math.round(restAmt / cur.支出 * 100))});
+}
+}
+var r = 44, circ = 2 * Math.PI * r, offset = 0;
+var segs = displayCats.map(function(row){
+var frac = Math.max(0, (Number(row.金额) || 0) / cur.支出);
+var len = frac * circ;
+var gap = displayCats.length > 1 ? Math.min(2.2, len * 0.25) : 0;
+var dash = Math.max(0, len - gap).toFixed(2) + ' ' + circ.toFixed(2);
+var col = row.分类 === '其余分类' ? '#8e8e93' : getCatColor(row.分类);
+var seg = '<circle class="ai-donut-seg" cx="60" cy="60" r="' + r + '" stroke="' + safe(col) + '" stroke-dasharray="' + dash + '" stroke-dashoffset="' + (-offset).toFixed(2) + '"/>';
+offset += len;
+return seg;
+}).join('');
+var topCat = allCats[0];
+var bars = displayCats.map(function(row){
+var col = row.分类 === '其余分类' ? '#8e8e93' : getCatColor(row.分类);
+var pct = row.占比百分比 != null ? row.占比百分比 : Math.round((row.金额 || 0) / cur.支出 * 100);
+return '<div class="ai-cat-row">' +
+'<div class="ai-cat-top">' +
+'<span class="ai-cat-name"><i style="background:' + safe(col) + '"></i>' + safe(row.分类) + '</span>' +
+'<span class="ai-cat-num">' + safe(fmtYuan(row.金额)) + ' <em>' + safe(pct) + '%</em></span>' +
+'</div>' +
+'<div class="ai-cat-track"><i style="width:' + Math.max(2, Math.min(100, pct)) + '%;background:' + safe(col) + '"></i></div>' +
+'</div>';
+}).join('');
+html += '<div class="ai-panel ai-chart-card">' +
+'<div class="ai-panel-head"><span>支出结构分布</span><span class="muted small">' + allCats.length + ' 个分类</span></div>' +
+'<div class="ai-chart-body">' +
+'<div class="ai-donut-wrap">' +
+'<svg class="ai-donut" viewBox="0 0 120 120" aria-hidden="true">' +
+'<circle class="ai-donut-track" cx="60" cy="60" r="' + r + '"/>' + segs +
+'</svg>' +
+'<div class="ai-donut-center"><b>' + safe(topCat.占比百分比 != null ? topCat.占比百分比 + '%' : '') + '</b><span>' + safe(topCat.分类) + '</span></div>' +
+'</div>' +
+'<div class="ai-cat-bars">' + bars + '</div>' +
+'</div>' +
+'</div>';
+}
+/* 大额支出 Top 3 + 较上期最大变动 */
+var top3 = (facts && Array.isArray(facts.大额支出Top3)) ? facts.大额支出Top3 : [];
+var delta = facts && facts.变动最大分类 ? facts.变动最大分类 : null;
+if (top3.length || delta){
+html += '<div class="ai-spot-grid' + (top3.length && delta ? ' has-two' : '') + '">';
+if (top3.length){
+html += '<div class="ai-panel ai-top-card">' +
+'<div class="ai-panel-head"><span>大额支出 Top ' + top3.length + '</span></div>' +
+'<div class="ai-top-list">' + top3.map(function(it, idx){
+var dt = it.日期 ? String(it.日期).slice(5) : '';
+return '<div class="ai-top-row">' +
+'<span class="ai-rank">' + (idx + 1) + '</span>' +
+getCatIcon(it.分类) +
+'<span class="ai-top-info"><b>' + safe(it.分类) + '</b><small>' + safe(dt) + '</small></span>' +
+'<span class="ai-top-amt">' + safe(fmtYuan(it.金额)) + '</span>' +
+'</div>';
+}).join('') + '</div>' +
+'</div>';
+}
+if (delta){
+var nowV = Number(delta.本期) || 0, prevV = Number(delta.对比期) || 0;
+var maxV = Math.max(nowV, prevV, 0.01);
+var dDiff = Number(delta.差额) || 0;
+var dCls = dDiff > 0 ? 'is-up' : 'is-down';
+html += '<div class="ai-panel ai-delta-card">' +
+'<div class="ai-panel-head"><span>变动最大分类</span><b class="ai-delta-val ' + dCls + '">' + (dDiff > 0 ? '+' : '-') + safe(fmtYuan(Math.abs(dDiff))) + '</b></div>' +
+'<div class="ai-delta-cat">' + getCatIcon(delta.分类) + '<b>' + safe(delta.分类) + '</b></div>' +
+'<div class="ai-cmp-rows">' +
+'<div class="ai-cmp-row"><span>本期</span><div class="ai-cmp-track"><i class="is-now" style="width:' + Math.round(nowV / maxV * 100) + '%"></i></div><b>' + safe(fmtYuan(nowV)) + '</b></div>' +
+'<div class="ai-cmp-row"><span>上期</span><div class="ai-cmp-track"><i class="is-prev" style="width:' + Math.round(prevV / maxV * 100) + '%"></i></div><b>' + safe(fmtYuan(prevV)) + '</b></div>' +
+'</div>' +
+'</div>';
+}
+html += '</div>';
+}
+/* AI 深度复盘卡片 */
 var parts = String(text || '').split(/\n+/).map(function(s){ return s.trim(); }).filter(Boolean);
-var html = '<div class="bill-ai-modal">' + parts.map(function(p){ return '<p>' + safe(p) + '</p>'; }).join('') + '</div>';
-openModal('本期账单 AI 解读', html, function(){ closeModal(); }, '知道了', true);
+var secTitles = ['收支结论', '结构拆解', '行动建议'];
+var secHtml = parts.length === 3
+? parts.map(function(p, idx){
+var cleaned = p.replace(/^(?:[1-3][.、:：\s]+|[一二三][、:：\s]+)/, '');
+return '<div class="ai-sec">' +
+'<div class="ai-sec-tag"><i>0' + (idx + 1) + '</i>' + secTitles[idx] + '</div>' +
+'<p>' + safe(cleaned) + '</p>' +
+'</div>';
+}).join('')
+: parts.map(function(p){ return '<p>' + safe(p) + '</p>'; }).join('');
+html += '<div class="ai-panel ai-insight-card">' +
+'<div class="ai-panel-head">' +
+'<span class="ai-brand"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l2.2 6.8L21 12l-6.8 2.2L12 21l-2.2-6.8L3 12l6.8-2.2z"/></svg>AI 深度复盘</span>' +
+'<span class="ai-chip">DeepSeek</span>' +
+'</div>' +
+'<div class="bill-ai-modal">' + secHtml + '</div>' +
+'</div>';
+html += '</div>';
+return html;
+}
+function openBillReadingModal(text, facts){
+if (privacyOn) return false;
+if (typeof openModal !== 'function' || !document.getElementById('modal-mask')) return false;
+var f = facts;
+if (!f && mbMonth && typeof periodStats === 'function'){
+try { f = summary(periodStats(mbMonth)); } catch(e){}
+}
+var html = buildBillDashboard(text, f);
+openModal('本期账单 AI 数据复盘', html, function(){ closeModal(); }, '知道了', true);
 return true;
 }
 function showInput(visible){
@@ -6958,6 +7208,7 @@ document.getElementById('ai-key-control').addEventListener('focusout', function(
 if (!this.contains(e.relatedTarget)) showInput(false);
 });
 document.addEventListener('visibilitychange', function(){ if (document.hidden) showInput(false); });
+// 同一设备另一页更新持久密钥时，撤销旧请求。本页单独设置的临时密钥继续使用。
 window.addEventListener('storage', function(e){
 if ((e.key !== storageKey && e.key !== null) || (key && !remembered)) return;
 cancelKeyCheck();
@@ -7055,16 +7306,16 @@ return;
 var current = periodStats(mbMonth);
 if (!current.count || (bill && bill.controller)) return;
 if (bill && bill.done){
-if (result.textContent) openBillReadingModal(result.textContent);
+if (result.textContent) openBillReadingModal(result.textContent, bill.facts || summary(current));
 return;
 }
 var facts = summary(current), payload = JSON.stringify(facts);
 var signature = scope() + '|' + payload;
-var state = {scope:scope(), db:db};
+var state = {scope:scope(), db:db, facts:facts};
 bill = state;
 if (readings.has(signature)){
 result.textContent = readings.get(signature);
-if (openBillReadingModal(result.textContent)) result.dataset.state = 'done';
+if (openBillReadingModal(result.textContent, facts)) result.dataset.state = 'done';
 state.done = true;
 renderButton(current);
 return;
@@ -7088,7 +7339,7 @@ if (!message || typeof message.content !== 'string' || !message.content.trim()){
 throw new Error('没有收到解读内容，请重试。');
 }
 result.textContent = message.content.trim();
-if (openBillReadingModal(result.textContent)) result.dataset.state = 'done';
+if (openBillReadingModal(result.textContent, facts)) result.dataset.state = 'done';
 if (data.choices[0].finish_reason !== 'length'){
 state.done = true;
 readings.set(signature, result.textContent);
@@ -7164,6 +7415,7 @@ analyzeExpenses:analyzeExpenses, normalizeSentence:normalizeSentence,
 clearCache:function(){ resetBill(); return clearAiHistory(); }};
 })();
 ;
+/* 一句话拆账。原句和草稿只在当前弹窗里使用。 */
 var sentenceCategories = [
 ['交通', /打车|出租车|滴滴|地铁|公交|骑车|单车|车票|高铁|火车|机票|停车|加油|过路费/],
 ['餐饮', /聚餐|早餐|早饭|午餐|午饭|晚餐|晚饭|宵夜|夜宵|外卖|吃饭|食堂|饭|奶茶|咖啡|饮料|面包|水果|买菜/],
@@ -7239,6 +7491,7 @@ var n = 0, digit = null, lastUnit = 10000;
 if (/[亿万]/.test(whole)) return literal;
 if (/^\d+$/.test(whole)) n = Number(whole);
 else {
+// 口语“一百二”可能指 120，交给用户核对。
 if (/[百千][一二两三四五六七八九]$/.test(whole)) return literal;
 for (var ch of whole.replace(/两/g,'二')){
 if (units[ch]){
@@ -7260,6 +7513,7 @@ function sentenceMoney(text){
 text = text.replace(/([零一二两三四五六七八九十百千万亿]+)(?:块钱|块|元)(?:([零一二两三四五六七八九\d])(角|毛|分)?)?/g, sentenceChinesePrice)
 .replace(/(\d+)(?:块|元)([零一二两三四五六七八九\d])(角|毛|分)?(?!\d)/g, sentenceChinesePrice);
 var numbers = Array.from(text.matchAll(/[+-]?(?:\d+(?:\.\d+)?|\.\d+)/g));
+// 数量如“2 杯咖啡 36 元”不应变成第二笔金额。
 var prices = numbers.filter(function(m){
 return !/^\s*(?:杯|份|个|件|人|盒|瓶|张|公里|公斤|斤)/.test(text.slice(m.index + m[0].length));
 });
@@ -7467,6 +7721,7 @@ range = periodBounds(monthShift(date.slice(0,7), time[0][0] === '上' ? -1 : 0),
 range = periodBounds(monthShift(mbMonth || periodKey(date), time[0] === '上期' ? -1 : 0));
 }
 }
+// 只有整句都匹配才在本地执行，保留金额限制、排除条件等交给 AI 解释。
 tail = tail.replace(/^,?的?/,'');
 var payment = tail.match(/^(?:用|通过)?(微信|支付宝|现金|银行卡)(?:支付|付款|付的)?的?/);
 if (payment) tail = tail.slice(payment[0].length);
