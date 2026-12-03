@@ -2822,6 +2822,9 @@ return c.size;
 CHANGELOG 第一条的 v 必须等于当前版本（release.py 会校验），
 所以「版本号」和「这次改了什么」永远不会对不上；只写用户看得懂的改动。 */
 var CHANGELOG = [
+{v:'135', date:'2026-12-03', items:[
+'快速记账的分类现在可以左右滑动，点一下即可选中'
+]},
 {v:'134', date:'2026-12-03', items:[
 '快速记一笔打开就能输入金额，常用分类排在前面，键盘上方可直接确认记下的金额'
 ]},
@@ -4954,6 +4957,16 @@ var best = '', bn = 0;
 Object.keys(m.cats).forEach(function(c){ if (m.cats[c] > bn){ bn = m.cats[c]; best = c; } });
 return best;
 }
+function revealQuickCategory(grid, animate){
+if (grid.scrollWidth <= grid.clientWidth) return;
+var selected = grid.querySelector('.cat-pill.on');
+if (!selected) return;
+var view = grid.getBoundingClientRect(), chip = selected.getBoundingClientRect();
+var delta = chip.left < view.left ? chip.left - view.left : Math.max(0, chip.right - view.right);
+if (Math.abs(delta) > 0.5){
+grid.scrollBy({left:delta, behavior:animate && !reducedMotion() ? 'smooth' : 'auto'});
+}
+}
 function setSelectIf(sel, val){
 if (!sel || !val) return;
 if (sel.options){
@@ -4970,6 +4983,7 @@ var selected = b.getAttribute('data-qk-cat') === val;
 b.classList.toggle('on', selected);
 b.setAttribute('aria-pressed', String(selected));
 });
+revealQuickCategory(grid, true);
 }
 }
 function applyNoteHint(noteId, catId, amtId, acctId){
@@ -5111,10 +5125,9 @@ return '<button type="button" class="qk-op" data-op="' + op + '">' + op + '</but
 '<div class="qk-money"><span aria-hidden="true">¥</span>' +
 '<input type="text" id="qk-amt" inputmode="decimal" enterkeyhint="done" autocomplete="off" placeholder="0.00" value="' +
 (p.amount && !privacyOn ? esc(String(p.amount)) : '') + '"></div></div>' +
-'<div class="field"><div class="qk-cat-head"><span class="field-lab" id="qk-cat-label">分类</span>' +
-'<button type="button" id="qk-cat-toggle" aria-expanded="false" aria-controls="qk-cat-grid">全部分类</button></div>' +
+'<div class="field"><span class="field-lab" id="qk-cat-label">分类</span>' +
 '<input type="hidden" id="qk-cat" value="' + esc(cat) + '">' +
-'<div class="cat-grid is-compact" id="qk-cat-grid" role="group" aria-labelledby="qk-cat-label">' + cats.map(function(c){
+'<div id="qk-cat-grid" role="group" aria-labelledby="qk-cat-label">' + cats.map(function(c){
 return '<button type="button" aria-pressed="' + (c === cat) + '" class="cat-pill' + (c === cat ? ' on' : '') + '" data-qk-cat="' + esc(c) + '">' +
 catIcon(c) + '<span>' + esc(c) + '</span></button>';
 }).join('') + '</div></div>' +
@@ -5182,13 +5195,8 @@ if (amtEl.focus){ try { amtEl.focus({preventScroll:true}); } catch(e){ amtEl.foc
 });
 }
 var grid = document.getElementById('qk-cat-grid');
-var toggle = document.getElementById('qk-cat-toggle');
-toggle.addEventListener('click', function(){
-var compact = grid.classList.toggle('is-compact');
-toggle.setAttribute('aria-expanded', String(!compact));
-toggle.textContent = compact ? '全部分类' : '收起分类';
-});
-[ops, grid, toggle].forEach(function(group){
+revealQuickCategory(grid, false);
+[ops, grid].forEach(function(group){
 group.addEventListener('pointerdown', function(e){
 if (document.activeElement === amtEl && e.target.closest('button')) e.preventDefault();
 });
