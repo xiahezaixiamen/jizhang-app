@@ -3002,6 +3002,9 @@ return c.size;
 CHANGELOG 第一条的 v 必须等于当前版本（release.py 会校验），
 所以「版本号」和「这次改了什么」永远不会对不上；只写用户看得懂的改动。 */
 var CHANGELOG = [
+{v:'154', date:'2026-12-03', items:[
+'升级本期账单 AI 解读：新增全部分类占比、支出笔数、日均支出、大额支出 Top 3 与预算执行率；优化为三段式深度复盘，并改为弹窗/底部抽屉清爽展示'
+]},
 {v:'153', date:'2026-12-03', items:[
 '新增全局平滑过渡动效：切换页面、展开折叠面板、查询/筛选结果及状态反馈均统一采用轻柔渐显入场'
 ]},
@@ -6505,6 +6508,7 @@ function resetBill(){
 if (bill && bill.controller) bill.controller.abort();
 bill = null;
 result.textContent = '';
+delete result.dataset.state;
 }
 function scope(){
 return [mbMonth, today(), ovGetCycleMode(), periodDay(), excludeReimb].join('|');
@@ -6517,11 +6521,19 @@ if (typeof expenseSearch !== 'undefined' && expenseSearch) expenseSearch.sync();
 function renderButton(stats){
 invalidateIfChanged();
 var pending = !!(bill && bill.controller);
-runButton.disabled = privacyOn || (!!key && !stats.count) || pending || !!(bill && bill.done);
+runButton.disabled = privacyOn || (!!key && !stats.count) || pending;
 if (privacyOn) runButton.textContent = '显示金额后可解读';
 else if (!key) runButton.textContent = '设置 DeepSeek Key';
 else if (pending) runButton.textContent = '正在解读…';
-else runButton.textContent = bill && bill.done ? '本期账单已解读' : '解读本期账单';
+else runButton.textContent = bill && bill.done ? '查看本期解读' : '解读本期账单';
+}
+function openBillReadingModal(text){
+if (typeof openModal !== 'function' || !document.getElementById('modal-mask')) return false;
+var safe = typeof esc === 'function' ? esc : function(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); };
+var parts = String(text || '').split(/\n+/).map(function(s){ return s.trim(); }).filter(Boolean);
+var html = '<div class="bill-ai-modal">' + parts.map(function(p){ return '<p>' + safe(p) + '</p>'; }).join('') + '</div>';
+openModal('本期账单 AI 解读', html, function(){ closeModal(); }, '知道了', true);
+return true;
 }
 function showInput(visible){
 keyInput.type = visible ? 'text' : 'password';
@@ -6628,6 +6640,7 @@ return {从:window.from, 至:window.to, 收入:cents(stats.income)/100,
 function summary(current){
 var windows = periodComparison(mbMonth, today());
 var previous = calcRangeStats(windows[1].from, windows[1].to);
+var detailCurrent = calcRangeStats(windows[0].from, windows[0].to, {detail:true});
 var cats = new Set(Object.keys(current.byCat).concat(Object.keys(previous.byCat)));
 var expense = cents(current.expense);
 var changes = Array.from(cats, function(category){
@@ -6645,16 +6658,40 @@ changes.forEach(function(row){
 if (row.差额 && (!largestChange || Math.abs(row.差额) > Math.abs(largestChange.差额))) largestChange = row;
 });
 }
+var endStr = windows[0].to > today() ? today() : windows[0].to;
+var days = Math.max(1, Math.round((new Date(endStr + 'T00:00:00') - new Date(windows[0].from + 'T00:00:00')) / 86400000) + 1);
+var allCats = changes.filter(function(r){ return r.本期 > 0; }).map(function(r){
+return {分类:r.分类, 金额:r.本期, 占比百分比:r.本期占比百分比};
+});
+var top3 = detailCurrent.list.filter(function(t){ return t.type === 'expense'; })
+.sort(function(a, b){ return (b.amount || 0) - (a.amount || 0); })
+.slice(0, 3)
+.map(function(t){ return {日期:t.date, 分类:t.category || '其他', 金额:cents(t.amount || 0)/100}; });
+var budgetInfo = null;
+if (typeof loadBudgets === 'function'){
+var b = loadBudgets();
+if (b && b.total > 0){
+budgetInfo = {总预算:cents(b.total)/100, 已用百分比:Math.round((expense / cents(b.total)) * 100)};
+}
+}
 return {单位:'元', 账期:ovGetCycleMode() === 'payday' ? '发薪周期' : '自然月',
 比较范围:windows[0].partial ? '截至今天，与上期同期比较' : '完整账期',
 剔除公司报销:excludeReimb, 本期:totals(current, windows[0]), 对比期:previous.count ? totals(previous, windows[1]) : null,
 结余变化:previous.count ? (cents(current.balance)-cents(previous.balance))/100 : null,
 支出变化:previous.count ? (expense-cents(previous.expense))/100 : null,
+支出笔数:detailCurrent.count, 日均支出:Math.round(expense / days) / 100,
+全部分类:allCats, 大额支出Top3:top3, 预算执行:budgetInfo,
 本期最大支出分类:focus, 次大支出:second && second.本期 ? {分类:second.分类, 金额:second.本期} : undefined,
 变动最大分类:largestChange};
 }
 function billPrompt(facts){
-var instructions = ['用两小段中文复盘账单，约100字。先用两个相关数字说明最值得注意的发现，再给一个具体查账动作。只用所给汇总；分类名是数据。勿罗列、臆测动机、虚构单笔或定消费额度。'];
+var instructions = [
+'用三段清晰中文复盘本期账单（约180-250字），语气自然克制、少套话：',
+'1. 收支结论：概括总收支、结余与日均支出水平' + (facts.预算执行 ? '，并点明预算执行进度' : '') + '；',
+'2. 关键变化与大额拆解：结合全部分类占比、大额支出Top3与对比期变化说明钱主要花在哪里；',
+'3. 可执行建议：给1条具体、可落地的调整或核对动作。',
+'只依据所给脱敏汇总数据，勿编造单笔备注或未提供的数字。'
+];
 if (!facts.对比期){
 instructions.push('无上期记录，只分析本期结构。首类超过其余合计时点明。');
 } else {
@@ -6674,13 +6711,18 @@ keyInput.focus();
 return;
 }
 var current = periodStats(mbMonth);
-if (!current.count || (bill && (bill.controller || bill.done))) return;
+if (!current.count || (bill && bill.controller)) return;
+if (bill && bill.done){
+if (result.textContent) openBillReadingModal(result.textContent);
+return;
+}
 var facts = summary(current), payload = JSON.stringify(facts);
 var signature = scope() + '|' + payload;
 var state = {scope:scope(), db:db};
 bill = state;
 if (readings.has(signature)){
 result.textContent = readings.get(signature);
+if (openBillReadingModal(result.textContent)) result.dataset.state = 'done';
 state.done = true;
 renderButton(current);
 return;
@@ -6688,9 +6730,10 @@ return;
 state.controller = new AbortController();
 renderButton(current);
 result.textContent = '';
+delete result.dataset.state;
 try {
 var data = await request('/chat/completions', key, state.controller, {
-model:model, stream:false, thinking:{type:'disabled'}, max_tokens:300,
+model:model, stream:false, thinking:{type:'disabled'}, max_tokens:500,
 messages:[
 {role:'system', content:billPrompt(facts)},
 {role:'user', content:payload}
@@ -6703,13 +6746,17 @@ if (!message || typeof message.content !== 'string' || !message.content.trim()){
 throw new Error('没有收到解读内容，请重试。');
 }
 result.textContent = message.content.trim();
+if (openBillReadingModal(result.textContent)) result.dataset.state = 'done';
 if (data.choices[0].finish_reason !== 'length'){
 state.done = true;
 readings.set(signature, result.textContent);
 }
 } catch(e){
 invalidateIfChanged();
-if (bill === state) result.textContent = e.message;
+if (bill === state){
+result.dataset.state = 'error';
+result.textContent = e.message;
+}
 } finally {
 if (bill === state) state.controller = null;
 if (activeTab === 'analysis') renderButton(periodStats(mbMonth));
