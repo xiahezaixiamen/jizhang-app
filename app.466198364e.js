@@ -3000,6 +3000,9 @@ return c.size;
 CHANGELOG 第一条的 v 必须等于当前版本（release.py 会校验），
 所以「版本号」和「这次改了什么」永远不会对不上；只写用户看得懂的改动。 */
 var CHANGELOG = [
+{v:'151', date:'2026-12-03', items:[
+'修复数据页「清理缓存」按钮因脚本加载顺序未生效的问题'
+]},
 {v:'150', date:'2026-12-03', items:[
 '精简 AI 设置「测试连接」按钮与状态提示样式；修复阶段花销查询在排除条件省略空字段时的解析报错'
 ]},
@@ -3521,8 +3524,7 @@ stopRoll();
 ROLL_SLOTS.length = 0;
 tabById(activeTab).render();
 }
-if (typeof ACTIONS !== 'undefined'){
-ACTIONS['clear-cache'] = async function(){
+async function clearAppCache(){
 var st = document.getElementById('cache-status');
 if (st) st.textContent = '正在统计并清理缓存…';
 var aiCount = (typeof deepseekBill !== 'undefined' && deepseekBill && deepseekBill.clearCache) ? (deepseekBill.clearCache() || 0) : 0;
@@ -3561,7 +3563,6 @@ if (cacheItems || cacheBytes) parts.push(fmtBytes(cacheBytes) + ' 离线缓存�
 if (aiCount) parts.push(aiCount + ' 条 AI 临时缓存');
 if (ssCount) parts.push(ssCount + ' 项临时会话状态');
 if (st) st.textContent = (parts.length ? '已释放 ' + parts.join('、') : '当前没有可清理的缓存（释放 0 B）') + '，账本数据与个人设置不受影响。';
-};
 }
 ;
 /* ================= 渲染：算薪（实时收入计数器） ================= */
@@ -4985,6 +4986,7 @@ return delAutoTx(id, el ? el.getAttribute('data-date') : '');
 'led-more': ledMore,
 'led-clear': ledClearFilters,
 'led-day': function(id, el){ ledSelectDate(el ? el.getAttribute('data-date') : ''); },
+'clear-cache': clearAppCache,
 'led-all': function(){ ledOpenMonth(); },
 'led-month': function(){ ledOpenMonth(); },
 'led-today': ledGoToday,
