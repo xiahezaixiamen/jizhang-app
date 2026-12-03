@@ -2822,6 +2822,9 @@ return c.size;
 CHANGELOG 第一条的 v 必须等于当前版本（release.py 会校验），
 所以「版本号」和「这次改了什么」永远不会对不上；只写用户看得懂的改动。 */
 var CHANGELOG = [
+{v:'134', date:'2026-12-03', items:[
+'快速记一笔打开就能输入金额，常用分类排在前面，键盘上方可直接确认记下的金额'
+]},
 {v:'133', date:'2026-12-02', items:[
 '在首页分类明细中点手记流水即可修改，保存后回到原分类和浏览位置',
 '完整备份带上心愿单、算薪设置和发薪日，导入前可查看恢复范围'
@@ -5077,6 +5080,16 @@ await reload();
 quickBusy = false;
 }
 }
+function quickCategoryOrder(accounts){
+var counts = new Map(), ids = new Set(accounts.map(function(a){ return a.id; }));
+var end = today(), from = shiftDate(end, -60);
+db.transactions.forEach(function(t){
+if (t.type === 'expense' && ids.has(t.accountId) && t.date >= from && t.date <= end){
+counts.set(t.category, (counts.get(t.category) || 0) + 1);
+}
+});
+return EX_CATS.slice().sort(function(a, b){ return (counts.get(b) || 0) - (counts.get(a) || 0); });
+}
 function openQuickModal(p){
 p = p || {};
 var accs = db.accounts.filter(canQuickRecord);
@@ -5086,23 +5099,26 @@ var accId = p.accountId && accountById(p.accountId) ? p.accountId
 if (!accs.some(function(a){ return a.id === accId; })){
 accId = (accountsByRole('daily')[0] || accs[0]).id;
 }
-var cat = p.cat || '餐饮';
+var cat = p.cat || '餐饮', cats = quickCategoryOrder(accs);
+if (cats.indexOf(cat) < 0 && p.cat) cats.push(cat);
 var body =
-'<div class="field"><div class="qk-amt-head"><label for="qk-amt">金额 (¥，支持算式如 68/2)</label>' +
-'<span class="qk-amt-prev" id="qk-amt-prev"></span></div>' +
-'<input type="text" id="qk-amt" inputmode="decimal" autocomplete="off" placeholder="0.00" value="' +
-(p.amount && !privacyOn ? p.amount : '') + '">' +
+'<div class="field"><div class="qk-amt-head"><label for="qk-amt">支出金额</label>' +
+'<span class="qk-amt-prev" id="qk-amt-prev"></span>' +
 '<div class="qk-ops" id="qk-ops">' +
 ['+', '−', '×', '÷'].map(function(op){
 return '<button type="button" class="qk-op" data-op="' + op + '">' + op + '</button>';
-}).join('') +
-'</div></div>' +
-'<div class="field"><label>分类</label>' +
-'<input type="hidden" id="qk-cat" value="' + esc(cat) + '">' +
-'<div class="cat-grid" id="qk-cat-grid">' + EX_CATS.map(function(c){
-return '<button type="button" aria-pressed="' + (c === cat) + '" class="cat-pill' + (c === cat ? ' on' : '') + '" data-qk-cat="' + c + '">' +
-catIcon(c) + '<span>' + c + '</span></button>';
 }).join('') + '</div></div>' +
+'<div class="qk-money"><span aria-hidden="true">¥</span>' +
+'<input type="text" id="qk-amt" inputmode="decimal" enterkeyhint="done" autocomplete="off" placeholder="0.00" value="' +
+(p.amount && !privacyOn ? esc(String(p.amount)) : '') + '"></div></div>' +
+'<div class="field"><div class="qk-cat-head"><span class="field-lab" id="qk-cat-label">分类</span>' +
+'<button type="button" id="qk-cat-toggle" aria-expanded="false" aria-controls="qk-cat-grid">全部分类</button></div>' +
+'<input type="hidden" id="qk-cat" value="' + esc(cat) + '">' +
+'<div class="cat-grid is-compact" id="qk-cat-grid" role="group" aria-labelledby="qk-cat-label">' + cats.map(function(c){
+return '<button type="button" aria-pressed="' + (c === cat) + '" class="cat-pill' + (c === cat ? ' on' : '') + '" data-qk-cat="' + esc(c) + '">' +
+catIcon(c) + '<span>' + esc(c) + '</span></button>';
+}).join('') + '</div></div>' +
+'<details class="qk-details"><summary><span>备注、账户与日期</span><span id="qk-details-summary"></span></summary><div class="qk-fields">' +
 '<div class="field"><label for="qk-note">备注 (可选)</label>' +
 '<input id="qk-note" type="text" maxlength="60" inputmode="text" list="qk-notes" placeholder="如：午饭" value="' + esc(p.note || '') + '">' +
 '<datalist id="qk-notes">' + noteSuggestions(30).map(function(n){
@@ -5114,7 +5130,7 @@ accs.map(function(a){
 return '<option value="' + esc(a.id) + '"' + (a.id === accId ? ' selected' : '') + '>' + esc(a.name) + '</option>';
 }).join('') + '</select></div>' +
 '<div class="field"><label for="qk-date">日期</label><input type="date" id="qk-date" value="' + today() + '"></div>' +
-'</div>';
+'</div></div></details>';
 openModal('快速记一笔', body, async function(){
 var raw = String(document.getElementById('qk-amt').value).trim();
 var amt = calcExpr(raw);
@@ -5125,23 +5141,24 @@ accountId: document.getElementById('qk-acct').value,
 note: document.getElementById('qk-note').value.trim(),
 date: document.getElementById('qk-date').value || today()
 });
-}, '记账');
-function syncPreview(){
-var el = document.getElementById('qk-amt'), pv = document.getElementById('qk-amt-prev');
-if (!el || !pv) return;
-var s = String(el.value || '').trim();
-if (!/[+\-−*×xX/÷]/.test(s)){ pv.textContent = ''; return; }
-var v = calcExpr(s);
-pv.textContent = isFinite(v) && v > 0 ? '= ¥' + v.toFixed(2) : '';
-}
-setTimeout(function(){
-var a = document.getElementById('qk-amt');
-if (a && a.focus){
-try { a.focus({preventScroll:true}); } catch(e){ a.focus(); }
-if (a.select) a.select();
-}
-}, 260);
+}, '记下', false, 'btn-primary qk-save');
 var amtEl = document.getElementById('qk-amt');
+var save = document.getElementById('modal-ok');
+function syncPreview(){
+var s = amtEl.value.trim(), v = calcExpr(s);
+var formatted = v > 0 && !privacyOn ? '¥' + v.toFixed(2) : '';
+save.textContent = formatted ? '记下 ' + formatted : '记下';
+document.getElementById('qk-amt-prev').textContent = formatted && /[+\-−*×xX/÷]/.test(s) ? '= ' + formatted : '';
+}
+function syncDetails(){
+var acct = document.getElementById('qk-acct'), date = document.getElementById('qk-date').value;
+document.getElementById('qk-details-summary').textContent = [document.getElementById('qk-note').value.trim(),
+acct.options[acct.selectedIndex].text, date === today() ? '今天' : date].filter(Boolean).join(' · ');
+}
+syncPreview();
+syncDetails();
+try { amtEl.focus({preventScroll:true}); } catch(e){ amtEl.focus(); }
+if (amtEl.value) amtEl.select();
 if (amtEl && amtEl.addEventListener){
 amtEl.addEventListener('input', syncPreview);
 amtEl.addEventListener('keydown', function(e){
@@ -5165,6 +5182,17 @@ if (amtEl.focus){ try { amtEl.focus({preventScroll:true}); } catch(e){ amtEl.foc
 });
 }
 var grid = document.getElementById('qk-cat-grid');
+var toggle = document.getElementById('qk-cat-toggle');
+toggle.addEventListener('click', function(){
+var compact = grid.classList.toggle('is-compact');
+toggle.setAttribute('aria-expanded', String(!compact));
+toggle.textContent = compact ? '全部分类' : '收起分类';
+});
+[ops, grid, toggle].forEach(function(group){
+group.addEventListener('pointerdown', function(e){
+if (document.activeElement === amtEl && e.target.closest('button')) e.preventDefault();
+});
+});
 if (grid && grid.addEventListener){
 grid.addEventListener('click', function(e){
 var b = e.target && e.target.closest ? e.target.closest('[data-qk-cat]') : null;
@@ -5177,8 +5205,11 @@ if (noteEl && noteEl.addEventListener){
 noteEl.addEventListener('change', function(){
 applyNoteHint('qk-note', 'qk-cat', 'qk-amt', 'qk-acct');
 syncPreview();
+syncDetails();
 });
 }
+document.getElementById('qk-acct').addEventListener('change', syncDetails);
+document.getElementById('qk-date').addEventListener('change', syncDetails);
 }
 var BUDGET_KEY = 'jz_budgets';
 function sanitizeBudgets(o){
