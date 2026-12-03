@@ -3001,7 +3001,8 @@ CHANGELOG 第一条的 v 必须等于当前版本（release.py 会校验），
 所以「版本号」和「这次改了什么」永远不会对不上；只写用户看得懂的改动。 */
 var CHANGELOG = [
 {v:'147', date:'2026-12-03', items:[
-'升级阶段花销查询：支持金额区间、排除条件、排序与分类/账户汇总，并在预置脚本无法覆盖的开放式分析问题时自动以脱敏摘要兜底解答'
+'升级阶段花销查询：支持金额区间、排除条件、排序、分类/账户汇总、账户别名匹配与脱敏摘要兜底分析',
+'AI 缓存持久化保存（隐私模式或清库自动清除），一句话拆账新增可选「AI 整理短句」兜底'
 ]},
 {v:'146', date:'2026-12-03', items:[
 '分析页「阶段花销查询」更名并精简界面，优化与下方卡片的间距'
@@ -6372,13 +6373,37 @@ function rememberAiResult(cache, id, value){
 if (cache.size >= 16 && !cache.has(id)) cache.delete(cache.keys().next().value);
 cache.set(id, value);
 }
+function createAiCache(storageKey){
+var map = new Map();
+try {
+var raw = lsGet(storageKey);
+if (raw){
+var arr = JSON.parse(raw);
+if (Array.isArray(arr)){
+arr.slice(-16).forEach(function(pair){
+if (Array.isArray(pair) && pair.length === 2 && typeof pair[0] === 'string') map.set(pair[0], pair[1]);
+});
+}
+}
+} catch(e){}
+function persist(){
+if (typeof privacyOn !== 'undefined' && privacyOn) return;
+try { localStorage.setItem(storageKey, JSON.stringify(Array.from(map.entries()))); } catch(e){}
+}
+return {
+has:function(k){ return map.has(k); },
+get:function(k){ return map.get(k); },
+set:function(k, v){ rememberAiResult(map, k, v); persist(); },
+clear:function(){ map.clear(); try { localStorage.removeItem(storageKey); } catch(e){} }
+};
+}
 var deepseekBill = (function(){
 var model = 'deepseek-flash';
 var storageKey = 'jz_deepseek_key';
 var key = lsGet(storageKey) || '';
 var remembered = !!key, keyCheck = null, bill = null;
 var verifiedKey = '';
-var readings = new Map();
+var readings = createAiCache('jz_ai_bill_readings');
 var keyInput = document.getElementById('ai-key');
 var visibilityButton = document.getElementById('ai-key-visibility');
 var rememberBox = document.getElementById('ai-remember');
@@ -6611,7 +6636,7 @@ throw new Error('没有收到解读内容，请重试。');
 result.textContent = message.content.trim();
 if (data.choices[0].finish_reason !== 'length'){
 state.done = true;
-rememberAiResult(readings, signature, result.textContent);
+readings.set(signature, result.textContent);
 }
 } catch(e){
 invalidateIfChanged();
@@ -6664,8 +6689,20 @@ var text = message && typeof message.content === 'string' ? message.content.trim
 if (!text) throw new Error('没有收到分析结果，请重试。');
 return text;
 }
+async function normalizeSentence(text, controller){
+var prompt = '把口语记账整理成一句或多句标准支出短句，用中文逗号分隔。每笔格式「时间 事项 金额 付款方式」，只输出整理后的短句，不要解释。若有AA或均摊请算出本人应付金额；若有满减或优惠请按实付金额写。';
+var data = await request('/chat/completions', key, controller, {
+model:model, stream:false, thinking:{type:'disabled'}, max_tokens:300,
+messages:[{role:'system', content:prompt},{role:'user', content:JSON.stringify({今天:today(), 原文:text})}]
+});
+var message = data && data.choices && data.choices[0] && data.choices[0].message;
+var out = message && typeof message.content === 'string' ? message.content.trim() : '';
+if (!out) throw new Error('未能整理出有效短句，请调整表述后重试。');
+return out;
+}
 return {renderButton:renderButton, invalidateIfChanged:invalidateIfChanged,
-hasKey:function(){ return !!key; }, expenseFilter:expenseFilter, analyzeExpenses:analyzeExpenses};
+hasKey:function(){ return !!key; }, expenseFilter:expenseFilter,
+analyzeExpenses:analyzeExpenses, normalizeSentence:normalizeSentence};
 })();
 ;
 var sentenceCategories = [
@@ -6832,8 +6869,12 @@ if (!accounts.some(function(a){ return a.id === defaultId; })) defaultId = '';
 var token = Array.from(crypto.getRandomValues(new Uint8Array(16)), function(b){ return b.toString(16).padStart(2,'0'); }).join('');
 var body = '<div class="field"><label for="sentence-input">用一句话写下几笔支出</label>' +
 '<textarea id="sentence-input" rows="3" maxlength="2000" placeholder="昨晚聚餐 186，打车回家 24，都是微信付的"></textarea></div>' +
-'<p class="sentence-status" id="sentence-status" role="status"></p><div id="sentence-rows"></div>';
+'<div class="sentence-bar"><p class="sentence-status" id="sentence-status" role="status"></p>' +
+'<button type="button" class="btn btn-sm" id="sentence-ai-btn" hidden>AI 整理短句</button></div>' +
+'<div id="sentence-rows"></div>';
+var aiCtrl = null;
 openModal('一句话拆账', body, async function(){
+if (aiCtrl){ aiCtrl.abort(); aiCtrl = null; }
 if (!preview.children.length){
 status.textContent = status.textContent || '请先写下支出内容和金额。';
 source.focus();
@@ -6867,6 +6908,7 @@ return false;
 }, '确认记账');
 var source = document.getElementById('sentence-input'), preview = document.getElementById('sentence-rows');
 var status = document.getElementById('sentence-status'), ok = document.getElementById('modal-ok');
+var aiBtn = document.getElementById('sentence-ai-btn');
 function update(){
 var rows = [], msg = '';
 try { rows = parseExpenseSentence(source.value, accounts, defaultId, today()); }
@@ -6874,8 +6916,34 @@ catch(e){ msg = e.message; }
 preview.innerHTML = rows.map(function(row,i){ return sentenceRow(row,i,accounts); }).join('');
 status.textContent = msg || (rows.length ? '已拆成 ' + rows.length + ' 笔，可以逐笔修改。' : source.value.trim() ? '请补充支出内容和金额。' : '');
 ok.textContent = rows.length ? '确认记下 ' + rows.length + ' 笔' : '确认记账';
+var needAi = !!source.value.trim() && (!!msg || !rows.length || rows.some(function(r){ return !r.amount; }));
+aiBtn.hidden = !(needAi && typeof deepseekBill !== 'undefined' && deepseekBill && deepseekBill.hasKey() && !privacyOn);
 }
-source.addEventListener('input', function(e){ if (!e.isComposing) update(); });
+aiBtn.addEventListener('click', async function(){
+if (aiCtrl || !source.value.trim()) return;
+aiCtrl = new AbortController();
+aiBtn.disabled = true;
+aiBtn.textContent = '整理中…';
+try {
+var fixed = await deepseekBill.normalizeSentence(source.value.trim(), aiCtrl);
+if (document.getElementById('sentence-input') === source){
+source.value = fixed;
+update();
+}
+} catch(e){
+if (document.getElementById('sentence-status') === status) status.textContent = e.message;
+} finally {
+aiCtrl = null;
+if (document.getElementById('sentence-ai-btn') === aiBtn){
+aiBtn.disabled = false;
+aiBtn.textContent = 'AI 整理短句';
+}
+}
+});
+source.addEventListener('input', function(e){
+if (aiCtrl){ aiCtrl.abort(); aiCtrl = null; }
+if (!e.isComposing) update();
+});
 source.addEventListener('compositionend', update);
 source.focus();
 };
@@ -6886,8 +6954,8 @@ var run = document.getElementById('expense-search-run');
 var status = document.getElementById('expense-search-status');
 var result = document.getElementById('expense-search-result');
 var search = null, pageSize = 25;
-var savedFilters = new Map();
-var savedAnalyses = new Map();
+var savedFilters = createAiCache('jz_ai_expense_filters');
+var savedAnalyses = createAiCache('jz_ai_expense_analyses');
 function clear(){
 if (search && search.controller) search.controller.abort();
 search = null;
@@ -7003,6 +7071,22 @@ if (f.limit != null) out.limit = f.limit;
 if (f.groupBy) out.groupBy = f.groupBy;
 return out;
 }
+var acctAliases = {
+招行:'招商', 招商:'招行', 建行:'建设', 建设:'建行', 工行:'工商', 工商:'工行',
+农行:'农业', 农业:'农行', 中行:'中国银行', 交行:'交通银行', 邮储:'邮政储蓄'
+};
+function matchAccountName(acctName, query){
+var a = (acctName || '').toLowerCase(), q = query.toLowerCase();
+if (!q) return true;
+if (a.includes(q)) return true;
+var strip = function(s){ return s.replace(/(?:银行|储蓄卡|信用卡|借记卡|账户|钱包|支付|卡)/g, '').trim(); };
+var aClean = strip(a), qClean = strip(q);
+if (qClean && (a.includes(qClean) || (aClean && qClean.includes(aClean)))) return true;
+for (var key in acctAliases){
+if (q.includes(key) && a.includes(acctAliases[key])) return true;
+}
+return false;
+}
 function lookup(f){
 var accounts = new Map(db.accounts.map(function(a){ return [a.id,a.name]; }));
 var keywords = f.keywords.map(function(k){ return k.toLowerCase(); });
@@ -7013,7 +7097,7 @@ if (t.type !== 'expense' || t.date < f.from || t.date > f.to) return false;
 var cat = t.category || '其他';
 if (f.categories.length && !f.categories.includes(cat)) return false;
 if (exCats.length && exCats.includes(cat)) return false;
-if (f.account && !(accounts.get(t.accountId) || '').toLowerCase().includes(f.account.toLowerCase())) return false;
+if (f.account && !matchAccountName(accounts.get(t.accountId), f.account)) return false;
 if (f.minAmount != null && t.amount < f.minAmount) return false;
 if (f.maxAmount != null && t.amount > f.maxAmount) return false;
 var note = (t.note || '').toLowerCase();
@@ -7121,7 +7205,7 @@ sync();
 answer = await deepseekBill.analyzeExpenses(text, built.payload, state.controller);
 sync();
 if (search !== state) return;
-rememberAiResult(savedAnalyses, sig, answer);
+rememberAiResult && savedAnalyses.set(sig, answer);
 }
 status.textContent = range.from + ' 至 ' + range.to + '（共 ' + built.count + ' 笔，合计 ' + money(built.total) + '）· AI 分析：';
 result.innerHTML = '<div class="expense-ai-answer">' + esc(answer).replace(/\n/g, '<br>') + '</div>';
@@ -7150,7 +7234,7 @@ var content = await deepseekBill.expenseFilter(text, state.controller);
 sync();
 if (search !== state) return;
 filter = readFilter(content);
-rememberAiResult(savedFilters, signature, filter);
+savedFilters.set(signature, filter);
 }
 if (filter.ask){
 status.textContent = filter.ask + ' 可以在原问题后补充，再点查询。';
