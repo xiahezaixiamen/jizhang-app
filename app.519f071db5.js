@@ -2822,6 +2822,10 @@ return c.size;
 CHANGELOG 第一条的 v 必须等于当前版本（release.py 会校验），
 所以「版本号」和「这次改了什么」永远不会对不上；只写用户看得懂的改动。 */
 var CHANGELOG = [
+{v:'136', date:'2026-12-03', items:[
+'快速记账分类支持从按钮上直接左右拖动，轻点选中分类',
+'打开总览即可点右下角加号记一笔'
+]},
 {v:'135', date:'2026-12-03', items:[
 '快速记账的分类现在可以左右滑动，点一下即可选中'
 ]},
@@ -5104,6 +5108,36 @@ counts.set(t.category, (counts.get(t.category) || 0) + 1);
 });
 return EX_CATS.slice().sort(function(a, b){ return (counts.get(b) || 0) - (counts.get(a) || 0); });
 }
+function bindQuickCategoryStrip(grid){
+var drag = null, swiped = false;
+if (window.PointerEvent){
+grid.classList.add('can-drag');
+grid.addEventListener('pointerdown', function(e){
+if (!e.isPrimary || e.button !== 0 || grid.scrollWidth <= grid.clientWidth) return;
+swiped = false;
+drag = {id:e.pointerId, x:e.clientX, y:e.clientY, left:grid.scrollLeft};
+});
+grid.addEventListener('pointermove', function(e){
+if (!drag || e.pointerId !== drag.id) return;
+var dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+if (!swiped){
+if (Math.max(Math.abs(dx), Math.abs(dy)) < 6) return;
+if (Math.abs(dy) > Math.abs(dx)){ drag = null; return; }
+swiped = true;
+grid.setPointerCapture(e.pointerId);
+}
+grid.scrollLeft = drag.left - dx;
+});
+function finish(e){ if (drag && e.pointerId === drag.id) drag = null; }
+grid.addEventListener('pointerup', finish);
+grid.addEventListener('pointercancel', finish);
+}
+grid.addEventListener('click', function(e){
+if (swiped && e.detail !== 0) return;
+var b = e.target.closest('[data-qk-cat]');
+if (b) setSelectIf(document.getElementById('qk-cat'), b.getAttribute('data-qk-cat'));
+});
+}
 function openQuickModal(p){
 p = p || {};
 var accs = db.accounts.filter(canQuickRecord);
@@ -5196,18 +5230,12 @@ if (amtEl.focus){ try { amtEl.focus({preventScroll:true}); } catch(e){ amtEl.foc
 }
 var grid = document.getElementById('qk-cat-grid');
 revealQuickCategory(grid, false);
+bindQuickCategoryStrip(grid);
 [ops, grid].forEach(function(group){
-group.addEventListener('pointerdown', function(e){
+group.addEventListener('mousedown', function(e){
 if (document.activeElement === amtEl && e.target.closest('button')) e.preventDefault();
 });
 });
-if (grid && grid.addEventListener){
-grid.addEventListener('click', function(e){
-var b = e.target && e.target.closest ? e.target.closest('[data-qk-cat]') : null;
-if (!b) return;
-setSelectIf(document.getElementById('qk-cat'), b.getAttribute('data-qk-cat'));
-});
-}
 var noteEl = document.getElementById('qk-note');
 if (noteEl && noteEl.addEventListener){
 noteEl.addEventListener('change', function(){
@@ -5466,19 +5494,10 @@ function renderDataExtras(){
 renderThemeSeg();
 renderBackupStatus();
 }
-var quickButtonObserver = null, quickButtonVisible = false;
 function updateFab(){
 var fab = document.getElementById('fab');
 if (!fab) return;
-var button = document.getElementById('ov-quick-add');
-if (!quickButtonObserver && button && typeof IntersectionObserver !== 'undefined'){
-quickButtonObserver = new IntersectionObserver(function(entries){
-quickButtonVisible = entries[entries.length - 1].intersectionRatio >= 0.9;
-updateFab();
-}, {rootMargin:'-54px 0px -72px 0px', threshold:[0, 0.9]});
-quickButtonObserver.observe(button);
-}
-fab.style.display = db.accounts.some(canQuickRecord) && !(activeTab === 'overview' && quickButtonVisible) ? '' : 'none';
+fab.style.display = activeTab === 'overview' || db.accounts.some(canQuickRecord) ? '' : 'none';
 }
 function afterRenderAll(){
 try { refreshNoteList(); updateFab(); } catch(e){}
