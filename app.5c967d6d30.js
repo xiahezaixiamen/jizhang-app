@@ -3011,6 +3011,10 @@ return c.size;
 CHANGELOG 第一条的 v 必须等于当前版本（release.py 会校验），
 所以「版本号」和「这次改了什么」永远不会对不上；只写用户看得懂的改动。 */
 var CHANGELOG = [
+{v:'160', date:'2026-12-03', items:[
+'一句话拆账新增语音输入按钮，支持中文实时识别并自动拆账',
+'修复手机端记账页「记一笔」日期输入框超出卡片右边界的问题'
+]},
 {v:'159', date:'2026-12-03', items:[
 '阶段花销查询与 AI 消费分析升级为弹窗/底部抽屉展示，内含汇总 KPI、分组构成与分页明细，分析页仅保留简洁摘要与再次查看入口'
 ]},
@@ -7595,13 +7599,32 @@ if (!accounts.length){ alert('请先添加可记账的付款账户'); return; }
 var defaultId = document.getElementById('qk-acct').value;
 if (!accounts.some(function(a){ return a.id === defaultId; })) defaultId = '';
 var token = Array.from(crypto.getRandomValues(new Uint8Array(16)), function(b){ return b.toString(16).padStart(2,'0'); }).join('');
-var body = '<div class="field"><label for="sentence-input">用一句话写下几笔支出</label>' +
+var body = '<div class="field"><div class="sentence-head"><label for="sentence-input">用一句话写下或说出几笔支出</label>' +
+'<button type="button" class="btn btn-sm sentence-voice-btn" id="sentence-voice-btn" aria-pressed="false">' +
+'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+'<rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><line x1="12" y1="19" x2="12" y2="22"/></svg>' +
+'<span>语音输入</span></button></div>' +
 '<textarea id="sentence-input" rows="3" maxlength="2000" placeholder="昨晚聚餐 186，打车回家 24，都是微信付的"></textarea></div>' +
 '<div class="sentence-bar"><p class="sentence-status" id="sentence-status" role="status"></p>' +
 '<button type="button" class="btn btn-sm" id="sentence-ai-btn" hidden>AI 整理短句</button></div>' +
 '<div id="sentence-rows"></div>';
-var aiCtrl = null;
+var aiCtrl = null, voiceRec = null;
+function stopVoice(){
+if (voiceRec){
+var r = voiceRec;
+voiceRec = null;
+try { r.stop(); } catch(e){}
+}
+var vb = document.getElementById('sentence-voice-btn');
+if (vb){
+vb.classList.remove('is-listening');
+vb.setAttribute('aria-pressed', 'false');
+var sp = vb.querySelector('span');
+if (sp) sp.textContent = '语音输入';
+}
+}
 openModal('一句话拆账', body, async function(){
+stopVoice();
 if (aiCtrl){ aiCtrl.abort(); aiCtrl = null; }
 if (!preview.children.length){
 status.textContent = status.textContent || '请先写下支出内容和金额。';
@@ -7637,6 +7660,7 @@ return false;
 var source = document.getElementById('sentence-input'), preview = document.getElementById('sentence-rows');
 var status = document.getElementById('sentence-status'), ok = document.getElementById('modal-ok');
 var aiBtn = document.getElementById('sentence-ai-btn');
+var voiceBtn = document.getElementById('sentence-voice-btn');
 function update(){
 var rows = [], msg = '';
 try { rows = parseExpenseSentence(source.value, accounts, defaultId, today()); }
@@ -7668,7 +7692,66 @@ aiBtn.textContent = 'AI 整理短句';
 }
 }
 });
+if (voiceBtn && voiceBtn.addEventListener){
+voiceBtn.addEventListener('click', function(){
+if (voiceRec){ stopVoice(); return; }
+var SR = (typeof window !== 'undefined') && (window.SpeechRecognition || window.webkitSpeechRecognition);
+if (!SR){
+status.textContent = '当前浏览器不支持网页语音识别，可点击输入框使用系统输入法语音听写。';
+source.focus();
+return;
+}
+if (aiCtrl){ aiCtrl.abort(); aiCtrl = null; }
+var rec = new SR();
+rec.lang = 'zh-CN';
+rec.interimResults = true;
+rec.continuous = false;
+var prefix = source.value.trim();
+var hadError = false;
+voiceRec = rec;
+voiceBtn.classList.add('is-listening');
+voiceBtn.setAttribute('aria-pressed', 'true');
+var sp = voiceBtn.querySelector('span');
+if (sp) sp.textContent = '点击停止';
+status.textContent = '正在聆听，请直接说出支出内容和金额…';
+rec.onresult = function(ev){
+if (voiceRec !== rec || document.getElementById('sentence-input') !== source) return;
+var transcript = '';
+for (var i = 0; i < ev.results.length; i++){
+transcript += (ev.results[i][0] && ev.results[i][0].transcript) || '';
+}
+transcript = transcript.trim();
+if (!transcript) return;
+source.value = prefix ? (prefix + '，' + transcript) : transcript;
+update();
+};
+rec.onerror = function(ev){
+hadError = true;
+var code = ev && ev.error;
+var map = {
+'not-allowed': '未授予麦克风权限，请在浏览器设置中允许后重试。',
+'service-not-allowed': '未授予麦克风权限，请在浏览器设置中允许后重试。',
+'no-speech': '没有听到声音，请靠近麦克风再试一次。',
+'audio-capture': '未检测到可用麦克风设备。',
+'network': '语音识别网络异常，可改用系统输入法语音听写。'
+};
+if (document.getElementById('sentence-status') === status){
+status.textContent = map[code] || '语音识别未完成，请重试或改用键盘输入。';
+}
+};
+rec.onend = function(){
+if (voiceRec === rec) stopVoice();
+if (!hadError && document.getElementById('sentence-input') === source) update();
+};
+try { rec.start(); }
+catch(e){
+stopVoice();
+status.textContent = '无法启动语音识别，请重试或使用系统输入法听写。';
+}
+});
+}
 source.addEventListener('input', function(e){
+stopVoice();
 if (aiCtrl){ aiCtrl.abort(); aiCtrl = null; }
 if (!e.isComposing) update();
 });
