@@ -3011,6 +3011,9 @@ return c.size;
 CHANGELOG 第一条的 v 必须等于当前版本（release.py 会校验），
 所以「版本号」和「这次改了什么」永远不会对不上；只写用户看得懂的改动。 */
 var CHANGELOG = [
+{v:'167', date:'2026-12-04', items:[
+'极简化阶段花销对话与结果弹窗 UI：去除装饰图标与多层嵌套卡片，改用扁平留白与细分割线排版'
+]},
 {v:'166', date:'2026-12-04', items:[
 '阶段花销查询升级为独立对话弹窗：AI 追问、多轮补充、分类占比条形图、AI 总结与明细全部在同一弹窗内完成'
 ]},
@@ -7976,39 +7979,38 @@ var groups = (matches.groups && matches.groups.length) ? matches.groups : comput
 var groupsHtml = '';
 if (groups && groups.length){
 var maxVal = groups[0].total || 1;
-groupsHtml = '<div class="ai-panel"><div class="ai-panel-head"><span>' + (matches.groups ? '分组汇总' : '分类占比') + '</span><span class="muted small">' + groups.length + ' 项</span></div>' +
+groupsHtml = '<div class="expense-sec"><div class="expense-sec-hd"><span>' + (matches.groups ? '分组汇总' : '分类占比') + '</span><span class="muted small">' + groups.length + ' 项</span></div>' +
 '<div class="expense-groups">' + groups.slice(0, 8).map(function(g){
 var pct = matches.total > 0 ? Math.round(g.total / matches.total * 100) : 0;
 var barW = Math.max(4, Math.round(g.total / maxVal * 100));
-return '<div class="expense-group-item"><div class="expense-group-row"><span>' + esc(g.name) + ' <small class="muted">(' + g.count + ' 笔 · ' + pct + '%)</small></span><strong>' + esc(money(g.total)) + '</strong></div>' +
+return '<div class="expense-group-item"><div class="expense-group-row"><span>' + esc(g.name) + ' <small class="muted">' + g.count + '笔 · ' + pct + '%</small></span><strong>' + esc(money(g.total)) + '</strong></div>' +
 '<div class="expense-bar"><i style="width:' + barW + '%"></i></div></div>';
 }).join('') + '</div></div>';
 }
-var tagsHtml = '<div class="ai-dash-tags">' + (state.filters || []).map(function(t){ return '<span>' + esc(t) + '</span>'; }).join('') + '</div>';
+var tagsHtml = '<div class="expense-meta">' + esc((state.filters || []).join(' · ')) + '</div>';
 var avg = matches.rows.length ? matches.total / matches.rows.length : 0;
 var aiHtml = state.aiAnswer
-? '<div class="ai-panel ai-insight-card">' +
-'<div class="ai-panel-head"><span class="ai-brand"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l2.2 6.8L21 12l-6.8 2.2L12 21l-2.2-6.8L3 12l6.8-2.2z"/></svg>AI 消费分析</span><span class="ai-chip">DeepSeek</span></div>' +
+? '<div class="expense-sec"><div class="expense-sec-hd"><span>分析结论</span></div>' +
 '<div class="expense-ai-answer">' + esc(state.aiAnswer).replace(/\n/g, '<br>') + '</div>' +
 '</div>'
 : '';
-var html = '<div class="bill-ai-dash expense-modal">' +
+var html = '<div class="expense-modal">' +
+'<div class="expense-summary">' +
 tagsHtml +
-'<div class="ai-kpi-grid expense-kpi-grid">' +
-'<div class="ai-kpi"><span class="ai-kpi-lab">合计支出</span><b class="ai-kpi-val">' + esc(money(matches.total)) + '</b><span class="ai-kpi-sub">共 ' + matches.rows.length + ' 笔</span></div>' +
-'<div class="ai-kpi"><span class="ai-kpi-lab">笔均支出</span><b class="ai-kpi-val">' + esc(money(avg)) + '</b><span class="ai-kpi-sub">' + (matches.rows.length > pageSize ? '分页展示' : '已全部列出') + '</span></div>' +
+'<div class="expense-total-row"><b class="expense-total-val">' + esc(money(matches.total)) + '</b>' +
+'<span class="muted small">共 ' + matches.rows.length + ' 笔 · 笔均 ' + esc(money(avg)) + '</span></div>' +
 '</div>' +
 aiHtml +
 groupsHtml +
-'<div class="ai-panel">' +
-'<div class="ai-panel-head"><span>支出明细</span><span class="muted small">' + matches.rows.length + ' 笔</span></div>' +
+'<div class="expense-sec">' +
+'<div class="expense-sec-hd"><span>支出明细</span><span class="muted small">' + matches.rows.length + ' 笔</span></div>' +
 '<div id="expense-match-list"></div>' +
 '<button type="button" class="btn btn-sm" id="expense-match-more" data-act="expense-match-more">显示更多</button>' +
 '</div>' +
-followupFormHtml('继续追问，例如：再排除50元以下 / 总结原因', false) +
+followupFormHtml('继续追问…', false) +
 '</div>';
 state.shown = 0;
-return openExpenseModal(state.aiAnswer ? '阶段花销 AI 分析' : '阶段花销查询', html, showMore);
+return openExpenseModal(state.aiAnswer ? '花销分析' : '花销查询', html, showMore);
 }
 function buildAnalysisData(f, matches){
 var cap = 500;
