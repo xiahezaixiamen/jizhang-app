@@ -3011,6 +3011,9 @@ return c.size;
 CHANGELOG 第一条的 v 必须等于当前版本（release.py 会校验），
 所以「版本号」和「这次改了什么」永远不会对不上；只写用户看得懂的改动。 */
 var CHANGELOG = [
+{v:'162', date:'2026-12-04', items:[
+'阶段花销 AI 消费分析改用紧凑明细格式，按所选周期区间默认发送全量流水（上限 500 笔），不再在 80 笔截断，避免遗漏周期前期消费记录'
+]},
 {v:'161', date:'2026-12-04', items:[
 '阶段花销查询能识别「本期」「本周期」等说法，并按分析页所选账期统计',
 '配置 DeepSeek 后，阶段花销查询可理解口语里的消费项目，匹配相关分类和备注别名'
@@ -7413,7 +7416,7 @@ var message = data && data.choices && data.choices[0] && data.choices[0].message
 return message && message.content;
 }
 async function analyzeExpenses(question, summaryData, controller){
-var prompt = '根据提供的脱敏支出汇总与明细样本，用简洁中文直接回答用户问题。只依据所给数据，勿编造未出现的金额、笔数或消费项目。';
+var prompt = '根据提供的脱敏支出汇总与周期明细，用简洁中文直接回答用户问题。只依据所给数据，勿编造未出现的金额、笔数或消费项目。';
 var data = await request('/chat/completions', key, controller, {
 model:model, stream:false, thinking:{type:'disabled'}, max_tokens:450,
 messages:[{role:'system', content:prompt},{role:'user', content:JSON.stringify({问题:question, 数据:summaryData})}]
@@ -8053,16 +8056,18 @@ renderMatchModal(state);
 function buildAnalysisData(range){
 var matches = lookup({from:range.from, to:range.to, categories:[], keywords:[], account:'', groupBy:'category'});
 if (!matches.rows.length) return {empty:true};
-var pack = function(t){ return {日期:t.date, 分类:t.category || '其他', 金额:t.amount, 备注:(t.note || '').slice(0, 40)}; };
-var samples = matches.rows.slice(0, 80).map(pack);
+var cap = 500;
+var pack = function(t){ return [t.date, t.category || '其他', t.amount, (t.note || '').slice(0, 40)]; };
+var rows = matches.rows.length <= cap ? matches.rows.map(pack) : matches.rows.slice(0, cap).map(pack);
 var data = {
 从:range.from, 至:range.to, 总笔数:matches.rows.length, 总金额:matches.total,
 剔除公司报销:excludeReimb,
 分类汇总:matches.groups.map(function(g){ return {分类:g.name, 笔数:g.count, 金额:g.total}; }),
-明细样本:samples
+明细列:['日期','分类','金额','备注'],
+明细:rows
 };
-if (matches.rows.length > 80){
-data.样本说明 = '总笔数超过80条，明细样本为最近80笔，另附大额前10笔';
+if (matches.rows.length > cap){
+data.样本说明 = '总笔数超过' + cap + '条，明细为最近' + cap + '笔，另附大额前10笔';
 data.大额前10笔 = matches.rows.slice().sort(function(a,b){ return b.amount - a.amount; }).slice(0, 10).map(pack);
 }
 return {empty:false, count:matches.rows.length, total:matches.total, payload:data};
@@ -8073,7 +8078,7 @@ if (built.empty){
 status.textContent = range.from + ' 至 ' + range.to + '，未找到符合条件的支出。';
 return;
 }
-var sig = JSON.stringify([scope(), text, built.count, built.total, built.payload.明细样本.length]);
+var sig = JSON.stringify([scope(), text, built.count, built.total, built.payload.明细.length]);
 var answer = savedAnalyses.get(sig);
 if (!answer){
 if (!deepseekBill.hasKey()){
