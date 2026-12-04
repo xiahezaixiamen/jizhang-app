@@ -3039,6 +3039,9 @@ return c.size;
 CHANGELOG 第一条的 v 必须等于当前版本（release.py 会校验），
 所以「版本号」和「这次改了什么」永远不会对不上；只写用户看得懂的改动。 */
 var CHANGELOG = [
+{v:'171', date:'2026-12-04', items:[
+'优化阶段花销查询结果按钮文案与顶部间距'
+]},
 {v:'170', date:'2026-12-04', items:[
 '阶段花销查询的 AI 回答升级为结构化 Markdown 排版（小标题、分条列表与重点加粗），阅读更清晰',
 '提问后立即在独立弹窗内展示加载状态与完整回答，不再把长段答案堆在询问框下方'
@@ -8203,7 +8206,7 @@ savedAnalyses.set(sig, answer);
 }
 state.aiAnswer = answer;
 }
-result.innerHTML = '<button type="button" class="btn btn-sm" data-act="expense-open-modal">' + (state.aiAnswer ? '查看分析结果' : '查看查询结果') + '</button>';
+result.innerHTML = '<button type="button" class="btn btn-sm" data-act="expense-open-modal">' + (state.aiAnswer ? '分析结果' : '查询结果') + '</button>';
 renderMatchModal(state, false);
 }
 async function runQuery(state, text, fromModal){
