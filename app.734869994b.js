@@ -3039,6 +3039,9 @@ return c.size;
 CHANGELOG 第一条的 v 必须等于当前版本（release.py 会校验），
 所以「版本号」和「这次改了什么」永远不会对不上；只写用户看得懂的改动。 */
 var CHANGELOG = [
+{v:'172', date:'2026-12-04', items:[
+'资产页「快速记账」改为完全由用户自定义：支持自由添加/编辑/删除常用项，可留空金额每次手动输入，也可设固定金额一键直记，并随备份同步保存'
+]},
 {v:'171', date:'2026-12-04', items:[
 '优化阶段花销查询结果按钮文案与顶部间距'
 ]},
@@ -4809,7 +4812,7 @@ function exportJSON(){
 var payload = {version: 6, exported_at: new Date().toISOString(),
 data: {accounts: db.accounts, transactions: db.transactions,
 dca: db.dca, fixed: db.fixed, skips: db.skips || [],
-budgets: loadBudgets(), wishlist: loadWishlist(), salary: salLoad(), payday: cpGetDay(), cycleMode: ovGetCycleMode(), surplusGoal: loadSurplusGoal(),
+budgets: loadBudgets(), wishlist: loadWishlist(), quickTemplates: loadQuickTemplates(), salary: salLoad(), payday: cpGetDay(), cycleMode: ovGetCycleMode(), surplusGoal: loadSurplusGoal(),
 themeMode: persistedThemeMode(), customBg: persistedCustomBg()}};
 shareOrDownload('记账备份-' + today() + '.json', JSON.stringify(payload, null, 2));
 }
@@ -4939,6 +4942,11 @@ return {id:w.id, name:w.name, price:w.price, category:w.category || '购物', no
 });
 add('wishlist', WISH_KEY, '心愿单（' + list.length + ' 项）', list);
 }
+if ('quickTemplates' in data){
+if (!Array.isArray(data.quickTemplates)) throw Error('快速记账模板格式有误');
+var qkList = sanitizeQuickTemplates(data.quickTemplates);
+add('quickTemplates', QUICK_KEY, '快速记账（' + qkList.length + ' 项）', qkList);
+}
 if ('salary' in data){
 var s = data.salary;
 if (!s || typeof s !== 'object') throw Error('算薪设置格式有误');
@@ -5006,7 +5014,7 @@ var description = data.transactions ? '流水' : '历史支出';
 var message = '这份备份含 ' + data.accounts.length + ' 个账户、' + records.length + ' 笔' + description +
 '。将覆盖本机的账户、流水、定投和固定支出规则。' +
 (settings.length ? '同时恢复：' + settings.map(function(s){ return s.label; }).join('、') + '。' : '') +
-(settings.length < 8 ? '文件未包含的本机设置会保留。' : '');
+(settings.length < 9 ? '文件未包含的本机设置会保留。' : '');
 if (!(await askConfirm(message,
 {title: '导入备份', okLabel: '覆盖导入', danger: true}))) return;
 var res = await restoreBackup(data, settings);
@@ -5415,32 +5423,51 @@ dl.innerHTML = noteSuggestions(40).map(function(n){
 return '<option value="' + esc(n) + '"></option>';
 }).join('');
 }
+var QUICK_KEY = 'jz_quick_templates';
 var QK_CACHE = [], quickBusy = false;
 function canQuickRecord(a){
 return !!a && !a.archived && ROLE_META[roleOf(a)].inLedger !== false;
 }
+function sanitizeQuickTemplates(list){
+if (!Array.isArray(list)) return [];
+var out = [], seen = new Set();
+for (var i = 0; i < list.length && out.length < 12; i++){
+var it = list[i];
+if (!it || typeof it !== 'object') continue;
+var name = String(it.name || it.note || '').trim().slice(0, 20);
+if (!name) continue;
+var cat = EX_CATS.indexOf(it.cat) >= 0 ? it.cat : '餐饮';
+var accountId = typeof it.accountId === 'string' ? it.accountId.trim().slice(0, 60) : '';
+var rawAmt = Number(it.amount);
+var amount = (isFinite(rawAmt) && rawAmt > 0 && rawAmt <= 1e9) ? Math.round(rawAmt * 100) / 100 : 0;
+var instant = !!(it.instant && amount > 0);
+var id = (typeof it.id === 'string' && it.id.trim() && !seen.has(it.id.trim()))
+? it.id.trim().slice(0, 40) : ('qk_' + (i + 1) + '_' + Math.random().toString(36).slice(2, 7));
+seen.add(id);
+out.push({id: id, name: name, note: name, cat: cat, accountId: accountId, amount: amount, instant: instant});
+}
+return out;
+}
+function loadQuickTemplates(){
+try {
+var raw = lsGet(QUICK_KEY);
+return raw ? sanitizeQuickTemplates(JSON.parse(raw)) : [];
+} catch(e){ return []; }
+}
+function saveQuickTemplates(list){
+var clean = sanitizeQuickTemplates(list);
+lsSet(QUICK_KEY, JSON.stringify(clean));
+return clean;
+}
 function quickPresets(){
-var t0 = today(), from = shiftDate(t0, -60), map = {};
-db.transactions.forEach(function(t){
-if (t.type !== 'expense' || t.date < from || t.date > t0) return;
-if (!canQuickRecord(accountById(t.accountId))) return;
-var key = [t.category, t.note, t.accountId].join('|');
-var m = map[key] || (map[key] = {cat: t.category || '其他', note: t.note || '',
-accountId: t.accountId, list: []});
-m.list.push({date: t.date, amount: t.amount});
-});
-return Object.keys(map).map(function(k){
-var m = map[k];
-m.list.sort(function(a, b){ return a.date < b.date ? 1 : (a.date > b.date ? -1 : 0); });
-var last3 = m.list.slice(0, 3);
-return {cat: m.cat, note: m.note, accountId: m.accountId, n: m.list.length,
-last: m.list[0].date, amount: m.list[0].amount,
-stable: last3.length >= 3 && last3.every(function(x){ return x.amount === last3[0].amount; })};
-}).filter(function(p){ return p.n >= 2; })
-.sort(function(a, b){
-if (b.n !== a.n) return b.n - a.n;
-return a.last < b.last ? 1 : (a.last > b.last ? -1 : 0);
-}).slice(0, 4);
+return loadQuickTemplates();
+}
+function resolveQuickAccountId(preferredId){
+var accs = db.accounts.filter(canQuickRecord);
+if (!accs.length) return '';
+if (preferredId && accs.some(function(a){ return a.id === preferredId; })) return preferredId;
+if (lastAccountId && accs.some(function(a){ return a.id === lastAccountId; })) return lastAccountId;
+return (accountsByRole('daily')[0] || accs[0]).id;
 }
 function renderQuick(){
 var card = document.getElementById('quick-card');
@@ -5456,11 +5483,98 @@ box.innerHTML = '';
 return;
 }
 box.innerHTML = QK_CACHE.map(function(p, i){
+var badge = p.amount > 0
+? (p.instant ? '<b>' + moneyShort(p.amount) + '</b>' : '<small>' + moneyShort(p.amount) + '</small>')
+: '<small>填金额</small>';
 return '<button type="button" class="qk-chip" data-act="quick-chip" data-id="' + i + '">' +
-'<span class="ic">' + catIcon(p.cat) + '</span><span>' + esc(p.note || p.cat) + '</span>' +
-(p.stable ? '<b>' + moneyShort(p.amount) + '</b>' : '<small>约 ' + moneyShort(p.amount) + '</small>') +
+'<span class="ic">' + catIcon(p.cat) + '</span><span>' + esc(p.name) + '</span>' +
+badge +
 '</button>';
 }).join('');
+}
+function openQuickManageModal(){
+var list = loadQuickTemplates();
+var itemsHtml = list.length
+? '<div class="qk-mgr-list">' + list.map(function(it){
+var acc = it.accountId ? accountById(it.accountId) : null;
+var accTxt = acc && canQuickRecord(acc) ? acc.name : '默认账户';
+var amtTxt = it.amount > 0
+? (moneyShort(it.amount) + (it.instant ? ' · 一键直记' : ' · 可改金额'))
+: '每次填金额';
+return '<div class="qk-mgr-item">' +
+'<span class="qk-mgr-ic">' + catIcon(it.cat) + '</span>' +
+'<div class="qk-mgr-info"><b>' + esc(it.name) + '</b><small>' + esc(it.cat + ' · ' + accTxt + ' · ' + amtTxt) + '</small></div>' +
+'<div class="qk-mgr-acts">' +
+'<button type="button" class="btn btn-sm" data-act="quick-item-edit" data-id="' + esc(it.id) + '">编辑</button>' +
+'<button type="button" class="btn btn-sm btn-danger" data-act="quick-item-del" data-id="' + esc(it.id) + '">删除</button>' +
+'</div>' +
+'</div>';
+}).join('') + '</div>'
+: '<div class="qk-mgr-empty">还没有自定义快捷项。把常花的消费（如午饭、打车、咖啡）加进来，不填金额时点一下就能直接输金额记账。</div>';
+var body =
+'<div class="qk-mgr-head">' +
+'<span class="muted small">共 ' + list.length + ' / 12 项</span>' +
+'<button type="button" class="btn btn-primary btn-sm" data-act="quick-item-add"' + (list.length >= 12 ? ' disabled' : '') + '>＋ 添加快捷项</button>' +
+'</div>' + itemsHtml;
+openModal('自定义快速记账', body, function(){ closeModal(); }, '完成', true);
+}
+function openQuickItemModal(editId){
+var list = loadQuickTemplates();
+var cur = editId ? list.find(function(x){ return x.id === editId; }) : null;
+var accs = db.accounts.filter(canQuickRecord);
+var cat = cur ? cur.cat : '餐饮';
+var accId = cur ? cur.accountId : '';
+var amtVal = cur && cur.amount > 0 && !privacyOn ? String(cur.amount) : '';
+var body =
+'<div class="field"><label for="qki-name">名称 / 备注</label>' +
+'<input id="qki-name" type="text" maxlength="20" placeholder="如：午饭、打车、咖啡" value="' + esc(cur ? cur.name : '') + '"></div>' +
+'<div class="grid two" style="gap:10px">' +
+'<div class="field"><label for="qki-cat">支出分类</label><select id="qki-cat">' +
+EX_CATS.map(function(c){
+return '<option value="' + esc(c) + '"' + (c === cat ? ' selected' : '') + '>' + esc(c) + '</option>';
+}).join('') + '</select></div>' +
+'<div class="field"><label for="qki-acct">默认账户</label><select id="qki-acct">' +
+'<option value="">自动选择常用账户</option>' +
+accs.map(function(a){
+return '<option value="' + esc(a.id) + '"' + (a.id === accId ? ' selected' : '') + '>' + esc(a.name) + '</option>';
+}).join('') + '</select></div>' +
+'</div>' +
+'<div class="field"><label for="qki-amt">默认金额（可选，留空则每次手动输入）</label>' +
+'<input id="qki-amt" type="number" step="0.01" min="0" inputmode="decimal" placeholder="金额不固定请留空" value="' + esc(amtVal) + '"></div>' +
+'<label class="qk-check"><input type="checkbox" id="qki-instant"' + (cur && cur.instant ? ' checked' : '') + '>填写固定金额时，点击直接记账（无需弹窗确认）</label>';
+openModal(cur ? '编辑快捷项' : '新增快捷项', body, function(){
+var name = String(document.getElementById('qki-name').value || '').trim().slice(0, 20);
+if (!name){ alert('请填写名称'); return false; }
+var rawAmt = String(document.getElementById('qki-amt').value || '').trim();
+var amt = 0;
+if (rawAmt !== ''){
+var parsed = Number(rawAmt);
+if (!isFinite(parsed) || parsed <= 0){ alert('金额需大于 0，不固定请留空'); return false; }
+amt = Math.round(parsed * 100) / 100;
+} else if (cur && cur.amount > 0 && privacyOn){
+amt = cur.amount;
+}
+var nextItem = {
+id: cur ? cur.id : ('qk_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6)),
+name: name,
+cat: document.getElementById('qki-cat').value,
+accountId: document.getElementById('qki-acct').value,
+amount: amt,
+instant: !!(amt > 0 && document.getElementById('qki-instant').checked)
+};
+var nextList = loadQuickTemplates();
+if (cur){
+nextList = nextList.map(function(x){ return x.id === cur.id ? nextItem : x; });
+} else {
+nextList.push(nextItem);
+}
+saveQuickTemplates(nextList);
+renderQuick();
+openQuickManageModal();
+return false;
+}, '保存');
+var nameEl = document.getElementById('qki-name');
+if (nameEl && nameEl.focus){ try { nameEl.focus({preventScroll:true}); } catch(e){ nameEl.focus(); } }
 }
 function heroDaily(){ return sumRole('daily'); }
 function animateHero(oldV){
@@ -6208,11 +6322,23 @@ function afterRenderAll(){
 try { refreshNoteList(); updateFab(); } catch(e){}
 }
 ACTIONS['quick-add'] = function(){ openQuickModal(); };
+ACTIONS['quick-manage'] = function(){ openQuickManageModal(); };
+ACTIONS['quick-item-add'] = function(){ openQuickItemModal(); };
+ACTIONS['quick-item-edit'] = function(id){ openQuickItemModal(id); };
+ACTIONS['quick-item-del'] = function(id){
+var nextList = loadQuickTemplates().filter(function(x){ return x.id !== id; });
+saveQuickTemplates(nextList);
+renderQuick();
+openQuickManageModal();
+};
 ACTIONS['quick-chip'] = function(id){
 var p = QK_CACHE[+id];
 if (!p) return;
-if (p.stable && !privacyOn) return quickRecord({amount: p.amount, category: p.cat, accountId: p.accountId, note: p.note});
-openQuickModal(p);
+var accId = resolveQuickAccountId(p.accountId);
+if (p.instant && p.amount > 0 && !privacyOn && accId){
+return quickRecord({amount: p.amount, category: p.cat, accountId: accId, note: p.name});
+}
+openQuickModal({cat: p.cat, note: p.name, accountId: accId, amount: p.amount > 0 ? p.amount : ''});
 };
 ACTIONS['budget-edit'] = function(){ openBudgetModal(); };
 ACTIONS['ov-category'] = openSpendCategory;
