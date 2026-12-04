@@ -668,11 +668,39 @@ alertKind() 里的正则只作为兜底，留给「请填写金额」这类中�
 window.alert = function(msg){ showAlert(msg); };
 window.alert.error = function(msg){ showAlert(msg, {kind:'error'}); };
 window.alert.success = function(msg){ showAlert(msg, {kind:'success'}); };
-/* 首屏占位（手机版 build 时注入）：数据与界面都画完后移除。
-桌面版没有这个元素，这里判空直接跳过，不影响任何逻辑。 */
-function hideSplash(){
+/* 首屏开屏动画：数据与界面画完后，留足最短展示时间再做景深散焦退场；轻触可立即跳过。 */
+var SPLASH_T0 = Date.now();
+var splashDismissed = false;
+function closeSplashNow(){
+if (splashDismissed) return;
+splashDismissed = true;
 var el = document.getElementById('boot-splash');
+if (!el || !el.parentNode) return;
+var reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+if (reduced){
+el.parentNode.removeChild(el);
+return;
+}
+el.classList.add('is-leaving');
+setTimeout(function(){
 if (el && el.parentNode) el.parentNode.removeChild(el);
+}, 480);
+}
+function hideSplash(){
+if (splashDismissed) return;
+var el = document.getElementById('boot-splash');
+if (!el || !el.parentNode) return;
+var reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+if (reduced){
+closeSplashNow();
+return;
+}
+if (!el._skipBound){
+el._skipBound = true;
+el.addEventListener('click', closeSplashNow);
+}
+var wait = Math.max(0, 900 - (Date.now() - SPLASH_T0));
+setTimeout(closeSplashNow, wait);
 }
 /* ================= 表单弹窗 ================= */
 var modalOK = null, modalDel = null, modalReturn = null, modalFocus = null;
@@ -3011,6 +3039,9 @@ return c.size;
 CHANGELOG 第一条的 v 必须等于当前版本（release.py 会校验），
 所以「版本号」和「这次改了什么」永远不会对不上；只写用户看得懂的改动。 */
 var CHANGELOG = [
+{v:'168', date:'2026-12-04', items:[
+'新增每次打开软件的「心中有数 · Clarity · Balance」景深流光开屏动画，适配浅色与深色主题，支持轻触跳过'
+]},
 {v:'167', date:'2026-12-04', items:[
 '极简化阶段花销对话与结果弹窗 UI：去除装饰图标与多层嵌套卡片，改用扁平留白与细分割线排版'
 ]},
