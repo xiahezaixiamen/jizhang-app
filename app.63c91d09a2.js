@@ -684,7 +684,7 @@ return;
 el.classList.add('is-leaving');
 setTimeout(function(){
 if (el && el.parentNode) el.parentNode.removeChild(el);
-}, 480);
+}, 600);
 }
 function hideSplash(){
 if (splashDismissed) return;
@@ -699,7 +699,7 @@ if (!el._skipBound){
 el._skipBound = true;
 el.addEventListener('click', closeSplashNow);
 }
-var wait = Math.max(0, 900 - (Date.now() - SPLASH_T0));
+var wait = Math.max(0, 2200 - (Date.now() - SPLASH_T0));
 setTimeout(closeSplashNow, wait);
 }
 /* ================= 表单弹窗 ================= */
@@ -3039,6 +3039,9 @@ return c.size;
 CHANGELOG 第一条的 v 必须等于当前版本（release.py 会校验），
 所以「版本号」和「这次改了什么」永远不会对不上；只写用户看得懂的改动。 */
 var CHANGELOG = [
+{v:'169', date:'2026-12-04', items:[
+'放慢开屏聚焦与镜面流光动画节奏，延长展示时长，轻触屏幕可随时跳过'
+]},
 {v:'168', date:'2026-12-04', items:[
 '新增每次打开软件的「心中有数 · Clarity · Balance」景深流光开屏动画，适配浅色与深色主题，支持轻触跳过'
 ]},
