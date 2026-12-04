@@ -3039,6 +3039,10 @@ return c.size;
 CHANGELOG 第一条的 v 必须等于当前版本（release.py 会校验），
 所以「版本号」和「这次改了什么」永远不会对不上；只写用户看得懂的改动。 */
 var CHANGELOG = [
+{v:'170', date:'2026-12-04', items:[
+'阶段花销查询的 AI 回答升级为结构化 Markdown 排版（小标题、分条列表与重点加粗），阅读更清晰',
+'提问后立即在独立弹窗内展示加载状态与完整回答，不再把长段答案堆在询问框下方'
+]},
 {v:'169', date:'2026-12-04', items:[
 '放慢开屏聚焦与镜面流光动画节奏，延长展示时长，轻触屏幕可随时跳过'
 ]},
@@ -7468,9 +7472,15 @@ var message = data && data.choices && data.choices[0] && data.choices[0].message
 return message && message.content;
 }
 async function analyzeExpenses(question, summaryData, controller){
-var prompt = '根据提供的脱敏支出汇总与周期明细，用简洁中文直接回答用户问题。只依据所给数据，勿编造未出现的金额、笔数或消费项目。';
+var prompt = [
+'根据提供的脱敏支出汇总与周期明细，用清晰易读的 Markdown 格式回答用户问题。',
+'排版要求：',
+'1. 用简短的 ### 小标题分段（如「### 核心结论」「### 支出明细亮点」「### 建议」），不要把大段文字挤在一起；',
+'2. 要点拆成 - 列表项，关键金额、分类与结论用 **加粗** 突出；',
+'3. 只依据所给数据，勿编造未出现的金额、笔数或消费项目。'
+].join('\n');
 var data = await request('/chat/completions', key, controller, {
-model:model, stream:false, thinking:{type:'disabled'}, max_tokens:450,
+model:model, stream:false, thinking:{type:'disabled'}, max_tokens:650,
 messages:[{role:'system', content:prompt},{role:'user', content:JSON.stringify({问题:question, 数据:summaryData})}]
 });
 var message = data && data.choices && data.choices[0] && data.choices[0].message;
@@ -7832,7 +7842,12 @@ function clear(){
 if (search && search.controller) search.controller.abort();
 search = null;
 status.textContent = '';
+status.hidden = true;
 result.innerHTML = '';
+}
+function setStatus(text, visible){
+status.textContent = text || '';
+status.hidden = !visible || !text;
 }
 function scope(){
 return [today(), mbMonth, periodDay(), excludeReimb].join('|');
@@ -8006,7 +8021,70 @@ map.set(name, cur);
 return Array.from(map.values()).sort(function(a,b){ return b.cents - a.cents; })
 .map(function(g){ return {name:g.name, count:g.count, total:g.cents/100}; });
 }
-function renderMatchModal(state){
+function renderMdInline(escaped){
+return escaped
+.replace(/`([^`\n]+)`/g, '<code class="md-code">$1</code>')
+.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+}
+function renderMarkdown(text){
+var lines = String(text || '').replace(/\r\n?/g, '\n').split('\n');
+var out = [], listType = '', para = [];
+function flushPara(){
+if (!para.length) return;
+out.push('<p class="md-p">' + para.map(function(l){ return renderMdInline(esc(l)); }).join('<br>') + '</p>');
+para = [];
+}
+function closeList(){
+if (!listType) return;
+out.push(listType === 'ol' ? '</ol>' : '</ul>');
+listType = '';
+}
+lines.forEach(function(raw){
+var line = raw.trim();
+if (!line){ flushPara(); closeList(); return; }
+var h = line.match(/^(#{1,4})\s+(.+)$/);
+if (h){
+flushPara(); closeList();
+out.push('<h4 class="md-h">' + renderMdInline(esc(h[2])) + '</h4>');
+return;
+}
+var ul = line.match(/^[-*•]\s+(.+)$/);
+if (ul){
+flushPara();
+if (listType !== 'ul'){ closeList(); listType = 'ul'; out.push('<ul class="md-list">'); }
+out.push('<li>' + renderMdInline(esc(ul[1])) + '</li>');
+return;
+}
+var ol = line.match(/^\d+[.、]\s+(.+)$/);
+if (ol){
+flushPara();
+if (listType !== 'ol'){ closeList(); listType = 'ol'; out.push('<ol class="md-list is-ol">'); }
+out.push('<li>' + renderMdInline(esc(ol[1])) + '</li>');
+return;
+}
+var q = line.match(/^>\s*(.+)$/);
+if (q){
+flushPara(); closeList();
+out.push('<blockquote class="md-quote">' + renderMdInline(esc(q[1])) + '</blockquote>');
+return;
+}
+closeList();
+para.push(line);
+});
+flushPara();
+closeList();
+return '<div class="md-doc">' + out.join('') + '</div>';
+}
+function renderLoadingModal(text){
+var html = '<div class="expense-modal">' +
+'<div class="expense-loading">' +
+'<div class="expense-loading-q">' + esc(text) + '</div>' +
+'<div class="expense-loading-tip"><span class="upd-dot"></span>正在整理条件并统计账单…</div>' +
+'</div>' +
+'</div>';
+return openExpenseModal('花销查询', html);
+}
+function renderMatchModal(state, analyzing){
 if (!state || !state.matches) return false;
 var matches = state.matches;
 var groups = (matches.groups && matches.groups.length) ? matches.groups : computeCategoryGroups(matches.rows);
@@ -8023,11 +8101,16 @@ return '<div class="expense-group-item"><div class="expense-group-row"><span>' +
 }
 var tagsHtml = '<div class="expense-meta">' + esc((state.filters || []).join(' · ')) + '</div>';
 var avg = matches.rows.length ? matches.total / matches.rows.length : 0;
-var aiHtml = state.aiAnswer
-? '<div class="expense-sec"><div class="expense-sec-hd"><span>分析结论</span></div>' +
-'<div class="expense-ai-answer">' + esc(state.aiAnswer).replace(/\n/g, '<br>') + '</div>' +
-'</div>'
-: '';
+var aiHtml = '';
+if (state.aiAnswer){
+aiHtml = '<div class="expense-sec"><div class="expense-sec-hd"><span>分析结论</span></div>' +
+'<div class="expense-ai-answer">' + renderMarkdown(state.aiAnswer) + '</div>' +
+'</div>';
+} else if (analyzing){
+aiHtml = '<div class="expense-sec"><div class="expense-sec-hd"><span>分析结论</span></div>' +
+'<div class="expense-loading-tip"><span class="upd-dot"></span>正在生成分析结论…</div>' +
+'</div>';
+}
 var html = '<div class="expense-modal">' +
 '<div class="expense-summary">' +
 tagsHtml +
@@ -8041,10 +8124,10 @@ groupsHtml +
 '<div id="expense-match-list"></div>' +
 '<button type="button" class="btn btn-sm" id="expense-match-more" data-act="expense-match-more">显示更多</button>' +
 '</div>' +
-followupFormHtml('继续追问…', false) +
+followupFormHtml('继续追问…', !!analyzing) +
 '</div>';
 state.shown = 0;
-return openExpenseModal(state.aiAnswer ? '花销分析' : '花销查询', html, showMore);
+return openExpenseModal(state.aiAnswer || analyzing ? '花销分析' : '花销查询', html, showMore);
 }
 function buildAnalysisData(f, matches){
 var cap = 500;
@@ -8093,10 +8176,15 @@ else if (f.maxAmount != null) filters.push('单笔 ≤ ' + money(f.maxAmount));
 if (f.sort === 'amount_desc') filters.push('按金额从高到低');
 if (f.limit) filters.push('前 ' + f.limit + ' 笔');
 if (excludeReimb) filters.push('已剔除公司报销');
-status.textContent = filters.join(' · ') + (matches.rows.length ?
+var summaryText = filters.join(' · ') + (matches.rows.length ?
 '，共 ' + matches.rows.length + ' 笔支出，合计 ' + money(matches.total) + '。' :
 '，未找到符合条件的支出。');
-if (!matches.rows.length) return;
+if (!matches.rows.length){
+if (typeof closeModal === 'function') closeModal();
+setStatus(summaryText, true);
+return;
+}
+setStatus(summaryText, false);
 state.matches = matches;
 state.filters = filters;
 state.shown = 0;
@@ -8105,6 +8193,7 @@ var payload = buildAnalysisData(f, matches);
 var sig = JSON.stringify([scope(), text, matches.rows.length, matches.total, payload.明细.length]);
 var answer = savedAnalyses.get(sig);
 if (!answer){
+renderMatchModal(state, true);
 state.controller = new AbortController();
 sync();
 answer = await deepseekBill.analyzeExpenses(text, payload, state.controller);
@@ -8115,7 +8204,7 @@ savedAnalyses.set(sig, answer);
 state.aiAnswer = answer;
 }
 result.innerHTML = '<button type="button" class="btn btn-sm" data-act="expense-open-modal">' + (state.aiAnswer ? '查看分析结果' : '查看查询结果') + '</button>';
-renderMatchModal(state);
+renderMatchModal(state, false);
 }
 async function runQuery(state, text, fromModal){
 try {
@@ -8125,6 +8214,7 @@ if (!filter){
 state.controller = new AbortController();
 sync();
 if (fromModal) renderAskModal(state, true);
+else renderLoadingModal(text);
 var content = await deepseekBill.expenseFilter(text, state.controller);
 sync();
 if (search !== state) return;
@@ -8136,7 +8226,7 @@ state.ask = filter.ask;
 state.matches = null;
 state.aiAnswer = '';
 state.history.push({role:'ai', text:filter.ask});
-status.textContent = filter.ask;
+setStatus(filter.ask, false);
 result.innerHTML = '<button type="button" class="btn btn-sm" data-act="expense-open-modal">继续对话</button>';
 renderAskModal(state, false);
 } else {
@@ -8146,10 +8236,13 @@ await showMatches(state, filter, text);
 } catch(e){
 sync();
 if (search !== state) return;
-status.textContent = e.message;
 if (fromModal){
+setStatus(e.message, false);
 state.history.push({role:'ai', text:e.message});
 renderAskModal(state, false);
+} else {
+if (typeof closeModal === 'function') closeModal();
+setStatus(e.message, true);
 }
 } finally {
 if (search === state) state.controller = null;
@@ -8170,10 +8263,10 @@ sync();
 if (privacyOn || activeTab !== 'analysis' || (search && search.controller)) return;
 clear();
 var text = question.value.trim();
-if (!text){ status.textContent = '写下想查的时段和花销。'; question.focus(); return; }
-if (text.length > 300){ status.textContent = '请把查询缩短到 300 字以内。'; return; }
+if (!text){ setStatus('写下想查的时段和花销。', true); question.focus(); return; }
+if (text.length > 300){ setStatus('请把查询缩短到 300 字以内。', true); return; }
 if (!deepseekBill.hasKey()){
-status.textContent = '阶段花销查询需配置 DeepSeek Key 后使用。';
+setStatus('阶段花销查询需配置 DeepSeek Key 后使用。', true);
 result.innerHTML = '<button type="button" class="btn btn-sm" data-act="expense-go-key">前往设置 Key</button>';
 return;
 }
