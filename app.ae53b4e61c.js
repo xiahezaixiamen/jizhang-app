@@ -2788,6 +2788,121 @@ ledSelDate = today();
 ledViewAll = false;
 renderLedger();
 }
+/* 移动端明细行原生左滑快捷删除（Swipe-to-Delete）：
+仅作用于可编辑的手工流水行，不改写原始 DOM 骨架，点击「删除」走原有 delTx + 撤销条。 */
+(function(){
+if (typeof document === 'undefined' || !document.addEventListener) return;
+var SWIPE_W = 78;
+var openRow = null;
+var row = null, tracking = false, swiping = false, startX = 0, startY = 0, baseOffset = 0, curOffset = 0;
+var suppressClickUntil = 0;
+function isMobile(){
+return typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(max-width:640px)').matches;
+}
+function ensureDelBtn(r){
+var btn = r.querySelector('.swipe-del-btn');
+if (btn) return btn;
+btn = document.createElement('button');
+btn.type = 'button';
+btn.className = 'swipe-del-btn';
+btn.setAttribute('data-act', 'tx-delete');
+btn.setAttribute('data-id', r.getAttribute('data-id') || '');
+btn.textContent = '删除';
+r.appendChild(btn);
+return btn;
+}
+function setOffset(r, px){
+r.style.setProperty('--swipe-x', px + 'px');
+}
+function closeRow(r){
+if (!r) return;
+r.classList.remove('is-swiping');
+r.classList.remove('is-swiped');
+setOffset(r, 0);
+if (openRow === r) openRow = null;
+}
+document.addEventListener('touchstart', function(e){
+if (!isMobile() || !e.touches || e.touches.length !== 1) return;
+var target = e.target;
+if (target && target.closest && target.closest('.swipe-del-btn')) return;
+var hit = target && target.closest ? target.closest('.list-item.is-editable:not(.is-auto)[data-act="tx-edit"][data-id]') : null;
+if (openRow && openRow !== hit) closeRow(openRow);
+if (!hit) return;
+row = hit;
+tracking = true;
+swiping = false;
+startX = e.touches[0].clientX;
+startY = e.touches[0].clientY;
+baseOffset = row.classList.contains('is-swiped') ? SWIPE_W : 0;
+curOffset = baseOffset;
+}, {passive: true});
+document.addEventListener('touchmove', function(e){
+if (!tracking || !row || !e.touches || e.touches.length !== 1) return;
+var dx = e.touches[0].clientX - startX;
+var dy = e.touches[0].clientY - startY;
+if (!swiping){
+if (Math.abs(dy) > 10 && Math.abs(dy) >= Math.abs(dx)){
+tracking = false;
+return;
+}
+if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.35){
+if (baseOffset === 0 && dx > 0){ tracking = false; return; }
+swiping = true;
+ensureDelBtn(row);
+row.classList.add('is-swiping');
+} else {
+return;
+}
+}
+var raw = baseOffset - dx;
+if (raw < 0) raw = 0;
+if (raw > SWIPE_W) raw = SWIPE_W + (raw - SWIPE_W) * 0.22;
+curOffset = Math.round(raw);
+setOffset(row, curOffset);
+if (e.cancelable) e.preventDefault();
+}, {passive: false});
+function finishSwipe(){
+if (!tracking || !row) return;
+var wasSwiping = swiping;
+var r = row;
+tracking = false;
+swiping = false;
+row = null;
+if (!wasSwiping) return;
+suppressClickUntil = Date.now() + 260;
+r.classList.remove('is-swiping');
+if (curOffset >= SWIPE_W * 0.45){
+r.classList.add('is-swiped');
+setOffset(r, SWIPE_W);
+openRow = r;
+if (typeof haptic === 'function') haptic(6);
+} else {
+closeRow(r);
+}
+}
+document.addEventListener('touchend', finishSwipe, {passive: true});
+document.addEventListener('touchcancel', finishSwipe, {passive: true});
+/* 拦截刚结束左滑时的误点击，以及已展开行点击空白处时优先收起 */
+document.addEventListener('click', function(e){
+if (Date.now() < suppressClickUntil){
+e.preventDefault();
+e.stopPropagation();
+return;
+}
+if (!openRow) return;
+if (e.target && e.target.closest && e.target.closest('.swipe-del-btn')){
+openRow = null;
+return;
+}
+if (openRow.contains(e.target)){
+e.preventDefault();
+e.stopPropagation();
+closeRow(openRow);
+} else {
+closeRow(openRow);
+}
+}, true);
+})();
 ;
 /* ============ 自定义周期花销：发薪日不固定，按任意起止区间统计 ============ */
 var CP_DAY_KEY = 'jizhang.cp.day';
@@ -3187,6 +3302,10 @@ return c.size;
 CHANGELOG 第一条的 v 必须等于当前版本（release.py 会校验），
 所以「版本号」和「这次改了什么」永远不会对不上；只写用户看得懂的改动。 */
 var CHANGELOG = [
+{v:'175', date:'2026-12-07', items:[
+'新增明细列表原生左滑快捷删除手势，轻滑即可一键删除并支持底部撤销',
+'优化手机版内联样式压缩与核心脚本预加载（preload），冷启动更轻更快'
+]},
 {v:'174', date:'2026-12-07', items:[
 '图表升级为原地平滑变形更新，切换月份与周期不再白屏闪烁重建',
 '优化手机端卡片与底栏投影的 GPU 合成开销，长页面滑动更稳更省电',
