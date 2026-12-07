@@ -727,8 +727,16 @@ mask.classList.toggle('kb-open', kb > 60);
 }
 (function(){
 if (typeof window === 'undefined' || !window.visualViewport) return;
-window.visualViewport.addEventListener('resize', syncModalViewport);
-window.visualViewport.addEventListener('scroll', syncModalViewport);
+var vvRaf = 0;
+function scheduleViewportSync(){
+if (vvRaf) return;
+vvRaf = requestAnimationFrame(function(){
+vvRaf = 0;
+syncModalViewport();
+});
+}
+window.visualViewport.addEventListener('resize', scheduleViewportSync);
+window.visualViewport.addEventListener('scroll', scheduleViewportSync);
 var body = document.getElementById('modal-body');
 if (body && body.addEventListener){
 body.addEventListener('focusin', function(e){
@@ -843,7 +851,10 @@ if (!modalOK) return;
 var btn = this; btn.disabled = true;
 try {
 var r = await modalOK();
-if (r !== false) closeModal();
+if (r !== false){
+haptic(10);
+closeModal();
+}
 } catch(e){
 alert.error(e.message || '保存失败');
 } finally {
@@ -1025,17 +1036,45 @@ function draw(id, cfg){
 var el = document.getElementById(id);
 if (!el || typeof Chart === 'undefined') return;
 var prev = charts[id];
-if (prev) prev.destroy();
-/* 重绘（切页签、记完一笔后刷新）不再重放生长动画：数据没变却整片重新长一遍很跳。
-首次绘制仍然带动画；Chart.js 建实例时会缓存动画配置，所以必须在构造前改。 */
-if (prev && cfg.options && cfg.options.animation === undefined) cfg.options.animation = false;
+var reduced = !!(typeof window !== 'undefined' && window.matchMedia &&
+window.matchMedia('(prefers-reduced-motion: reduce)').matches);
 if (privacyOn){
+if (prev) prev.destroy();
 cfg = {type:cfg.type, data:{labels:[],datasets:[]}, options:{
 responsive:true, maintainAspectRatio:false, animation:false,
 scales:{x:{display:false},y:{display:false}},
 plugins:{legend:{display:false}, tooltip:{enabled:false},
 title:{display:true,position:'top',text:'隐私模式已隐藏图表',color:cssv('--muted','#666')}}
 }};
+var cPriv = new Chart(el, cfg);
+cPriv._jzPrivacy = true;
+charts[id] = cPriv;
+return;
+}
+/* 原地平滑变形：同 canvas、同类型、同坐标轴方向且非隐私切换时，
+直接更新数据与配置并平滑过渡，不再销毁重建造成白屏闪烁。 */
+var prevAxis = prev && prev.options && prev.options.indexAxis || 'x';
+var nextAxis = cfg.options && cfg.options.indexAxis || 'x';
+if (prev && !prev._jzPrivacy && prev.canvas === el &&
+prev.config && prev.config.type === cfg.type && prevAxis === nextAxis &&
+typeof prev.update === 'function'){
+try {
+prev.data = cfg.data;
+if (cfg.options){
+if (cfg.options.animation === undefined){
+cfg.options.animation = reduced ? false : {duration: 320, easing: 'easeOutQuart'};
+}
+prev.options = cfg.options;
+}
+prev.update();
+return;
+} catch(e){
+/* 配置结构不兼容时优雅降级为重建 */
+}
+}
+if (prev) prev.destroy();
+if (cfg.options && cfg.options.animation === undefined){
+cfg.options.animation = reduced ? false : {duration: prev ? 0 : 380, easing: 'easeOutQuart'};
 }
 charts[id] = new Chart(el, cfg);
 }
@@ -3148,6 +3187,11 @@ return c.size;
 CHANGELOG 第一条的 v 必须等于当前版本（release.py 会校验），
 所以「版本号」和「这次改了什么」永远不会对不上；只写用户看得懂的改动。 */
 var CHANGELOG = [
+{v:'174', date:'2026-12-07', items:[
+'图表升级为原地平滑变形更新，切换月份与周期不再白屏闪烁重建',
+'优化手机端卡片与底栏投影的 GPU 合成开销，长页面滑动更稳更省电',
+'优化弹窗键盘弹起时的视口跟随帧率，并为记账保存与删除补齐清脆轻触反馈'
+]},
 {v:'173', date:'2026-12-07', items:[
 '大幅提升手机版操作流畅度：底部标签切换支持无变化零重绘瞬切与独立滚动位置记忆',
 '新增底部弹窗抽屉跟手下拉关闭手势（支持轻拉回弹与快滑收起）',
@@ -4082,6 +4126,7 @@ document.getElementById('led-month').value = keepMonth;
 document.getElementById('tx-amount').value = '';
 document.getElementById('tx-note').value = '';
 await reload();
+if (typeof haptic === 'function') haptic(10);
 if (oldV !== null && typeof animateHero === 'function') animateHero(oldV);
 var amEl = document.getElementById('tx-amount');
 if (amEl && amEl.focus){ try { amEl.focus({preventScroll:true}); } catch(e){ amEl.focus(); } }
@@ -4127,6 +4172,7 @@ var t = db.transactions.filter(function(x){ return x.id === id; })[0];
 if (!t) return;
 try {
 await api('/api/transactions/' + id, {method: 'DELETE'});
+if (typeof haptic === 'function') haptic(12);
 await reload();
 /* 用原数据重建一条：流水没有外部引用，换个 id 不影响任何东西 */
 showUndo('已删除 ' + txLabel(t), async function(){
