@@ -454,6 +454,11 @@ if (typeof Chart === 'undefined') return;
 Chart.defaults.color = cssv('--ink-soft', 'rgba(60,60,67,.7)');
 Chart.defaults.borderColor = cssv('--grid-line', 'rgba(0,0,0,.06)');
 }
+function haptic(ms){
+try {
+if (typeof navigator !== 'undefined' && navigator.vibrate) navigator.vibrate(ms || 8);
+} catch(e){}
+}
 function applyTheme(t, save){
 var root = document.documentElement;
 if (t === 'dark') root.setAttribute('data-theme', 'dark');
@@ -468,6 +473,7 @@ var meta = document.querySelector ? document.querySelector('meta[name="theme-col
 if (meta) meta.setAttribute('content', customBg || (t === 'dark' ? '#0b1322' : '#f5f5f7'));
 updateThemeBtn();
 applyChartDefaults();
+if (typeof markTabsDirty === 'function') markTabsDirty();
 }
 function currentTheme(){
 /* 主题模式（跟随系统 / 浅色 / 深色 / 自定义）由 10-features.js 解析 */
@@ -762,6 +768,15 @@ okBtn.className = 'btn ' + (okClass || 'btn-primary');
 var cancel = document.getElementById('modal-cancel');
 if (cancel) cancel.style.display = hideCancel ? 'none' : '';
 hideUndo();
+var dlgReset = mask.querySelector ? mask.querySelector('.modal') : null;
+if (dlgReset && dlgReset.style){
+dlgReset.style.transform = '';
+dlgReset.style.transition = '';
+}
+if (mask.style){
+mask.style.opacity = '';
+mask.style.transition = '';
+}
 mask.classList.add('show');
 syncModalViewport();
 /* 遮罩外的页面不再跟着滚：移动端到底后手指一划，弹窗还在、人已经跑别处了 */
@@ -780,6 +795,15 @@ delBtn.style.display = onDel ? '' : 'none';
 }
 function closeModal(){
 var mask = document.getElementById('modal-mask');
+var dlgReset = mask.querySelector ? mask.querySelector('.modal') : null;
+if (dlgReset && dlgReset.style){
+dlgReset.style.transform = '';
+dlgReset.style.transition = '';
+}
+if (mask.style){
+mask.style.opacity = '';
+mask.style.transition = '';
+}
 mask.classList.remove('show');
 if (document.querySelector('#modal-body #sentence-input')) document.getElementById('modal-body').textContent = '';
 syncModalViewport();
@@ -829,6 +853,91 @@ btn.disabled = false;
 document.getElementById('modal-mask').addEventListener('click', function(e){
 if (e.target === this) closeModal();
 });
+/* 移动端底部抽屉跟手下拉关闭（Drag-to-Dismiss）：
+在标题/把手区或正文滚动到顶部时向下拖动，实时跟手并带速度阈值判断；
+轻拉弹性回弹，快滑或超过阈值顺滑收起。 */
+(function(){
+var mask = document.getElementById('modal-mask');
+if (!mask || !mask.querySelector || !mask.addEventListener) return;
+var dlg = mask.querySelector('.modal');
+if (!dlg) return;
+var tracking = false, dragging = false;
+var startX = 0, startY = 0, lastY = 0, prevY = 0, lastT = 0, prevT = 0, dlgH = 360;
+var snapTimer = 0;
+function isMobileDrawer(){
+return typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(max-width:640px)').matches;
+}
+function clearInline(){
+dlg.style.transform = '';
+dlg.style.transition = '';
+mask.style.opacity = '';
+mask.style.transition = '';
+}
+dlg.addEventListener('touchstart', function(e){
+if (!isMobileDrawer() || !mask.classList.contains('show')) return;
+if (!e.touches || e.touches.length !== 1) return;
+var tag = e.target && e.target.tagName;
+if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+var rows = dlg.querySelector('.rows');
+var inRows = rows && rows.contains(e.target);
+if (inRows && rows.scrollTop > 2) return;
+clearTimeout(snapTimer);
+tracking = true;
+dragging = false;
+startX = e.touches[0].clientX;
+startY = lastY = prevY = e.touches[0].clientY;
+lastT = prevT = Date.now();
+dlgH = Math.max(240, dlg.offsetHeight || 360);
+}, {passive: true});
+dlg.addEventListener('touchmove', function(e){
+if (!tracking || !e.touches || e.touches.length !== 1) return;
+var cx = e.touches[0].clientX, cy = e.touches[0].clientY;
+var dx = cx - startX, dy = cy - startY;
+if (!dragging){
+if (dy < -6 || Math.abs(dx) > Math.abs(dy) * 1.15){
+tracking = false;
+return;
+}
+if (dy > 8){
+dragging = true;
+dlg.style.transition = 'none';
+mask.style.transition = 'none';
+} else {
+return;
+}
+}
+var offset = Math.max(0, dy);
+prevY = lastY; prevT = lastT;
+lastY = cy; lastT = Date.now();
+dlg.style.transform = 'translateY(' + offset + 'px)';
+mask.style.opacity = String(Math.max(0.2, 1 - offset / (dlgH * 1.15)));
+if (e.cancelable) e.preventDefault();
+}, {passive: false});
+function finishDrag(){
+if (!tracking) return;
+var wasDragging = dragging;
+tracking = false;
+dragging = false;
+if (!wasDragging) return;
+var dy = Math.max(0, lastY - startY);
+var dt = Math.max(1, lastT - prevT);
+var vy = (lastY - prevY) / dt;
+var threshold = Math.min(120, dlgH * 0.28);
+if (dy > threshold || (vy > 0.5 && dy > 36)){
+haptic(8);
+clearInline();
+closeModal();
+} else {
+dlg.style.transition = 'transform .3s cubic-bezier(0.22,1,0.36,1)';
+mask.style.transition = 'opacity .24s ease';
+dlg.style.transform = 'translateY(0)';
+mask.style.opacity = '';
+snapTimer = setTimeout(clearInline, 310);
+}
+}
+dlg.addEventListener('touchend', finishDrag, {passive: true});
+dlg.addEventListener('touchcancel', finishDrag, {passive: true});
+})();
 document.addEventListener('keydown', function(e){
 if (e.key === 'Escape' && !alertOpen) closeModal();
 });
@@ -3039,6 +3148,11 @@ return c.size;
 CHANGELOG 第一条的 v 必须等于当前版本（release.py 会校验），
 所以「版本号」和「这次改了什么」永远不会对不上；只写用户看得懂的改动。 */
 var CHANGELOG = [
+{v:'173', date:'2026-12-07', items:[
+'大幅提升手机版操作流畅度：底部标签切换支持无变化零重绘瞬切与独立滚动位置记忆',
+'新增底部弹窗抽屉跟手下拉关闭手势（支持轻拉回弹与快滑收起）',
+'优化全站按压弹性手感、页面切换微过渡与长列表滚动渲染性能'
+]},
 {v:'172', date:'2026-12-04', items:[
 '资产页「快速记账」改为完全由用户自定义：支持自由添加/编辑/删除常用项，可留空金额每次手动输入，也可设固定金额一键直记，并随备份同步保存'
 ]},
@@ -3588,13 +3702,21 @@ if (typeof window.scrollTo === 'function') window.scrollTo(0, st.y);
 只渲染「当前看得见的那一页」+ 常驻的顶部开关条：
 洞察区、数据页规模统计各自在所属页签的 render() 里算，
 在记账页记一笔时不必再把两个没看的页面也全量跑一遍。 */
+var _uiStateVersion = 1;
+var _tabRenderedVersion = Object.create(null);
+var _tabScrollY = Object.create(null);
+function markTabsDirty(){ _uiStateVersion++; }
+function isTabDirty(id){ return _tabRenderedVersion[id] !== _uiStateVersion; }
+function markTabClean(id){ _tabRenderedVersion[id] = _uiStateVersion; }
 function renderAll(){
+markTabsDirty();
 syncPeriodControls();
 var viewState = captureViewState();
 stopRoll();
 ROLL_SLOTS.length = 0;
 fillAccountSelects();
 tabById(activeTab).render();
+markTabClean(activeTab);
 if (typeof afterRenderAll === 'function') afterRenderAll();
 restoreViewState(viewState);
 hideSplash();
@@ -3629,6 +3751,7 @@ syncPeriodControls();
 stopRoll();
 ROLL_SLOTS.length = 0;
 tabById(activeTab).render();
+markTabClean(activeTab);
 }
 async function clearAppCache(){
 var st = document.getElementById('cache-status');
@@ -3903,6 +4026,11 @@ salSet('sal-m-left-foot', '下班 ' + salClock(r.end, false));
 }
 function stopSalary(){
 if (salTimer){ clearInterval(salTimer); salTimer = 0; }
+}
+function resumeSalary(){
+stopSalary();
+salPaint();
+salTimer = setInterval(salPaint, 1000);
 }
 function renderSalary(){
 stopSalary();
@@ -5150,7 +5278,11 @@ runAction(el);
 document.getElementById('nav').addEventListener('click', function(e){
 var btn = e.target.closest('button[data-tab]');
 if (!btn || btn.dataset.tab === activeTab) return;
-if (activeTab === 'overview'){
+var prevTab = activeTab;
+if (typeof _tabScrollY !== 'undefined'){
+_tabScrollY[prevTab] = window.scrollY || window.pageYOffset || (document.documentElement && document.documentElement.scrollTop) || 0;
+}
+if (prevTab === 'overview'){
 var overview = document.getElementById('tab-overview');
 overview.removeAttribute('data-initial-entry');
 if (overview.getAnimations){
@@ -5160,18 +5292,38 @@ if (animation.id === 'period-enter') animation.cancel();
 }
 }
 activeTab = btn.dataset.tab;
+if (typeof haptic === 'function') haptic(6);
 Array.prototype.forEach.call(this.querySelectorAll('button'), function(b){
 b.classList.toggle('active', b === btn);
 if (b === btn) b.setAttribute('aria-current', 'page');
 else b.removeAttribute('aria-current');
 });
+var nextSec = null;
 Array.prototype.forEach.call(document.querySelectorAll('section.tab'), function(s){
-s.classList.toggle('show', s.id === 'tab-' + activeTab);
+var isTarget = s.id === 'tab-' + activeTab;
+s.classList.toggle('show', isTarget);
+s.classList.remove('tab-enter');
+if (isTarget) nextSec = s;
 });
+if (nextSec){
+void nextSec.offsetWidth;
+nextSec.classList.add('tab-enter');
+clearTimeout(nextSec._enterTimer);
+nextSec._enterTimer = setTimeout(function(){ nextSec.classList.remove('tab-enter'); }, 220);
+}
 syncHeadTitle();
 stopSalary();
+var dirty = (typeof isTabDirty !== 'function') || isTabDirty(activeTab);
+if (dirty){
 renderCurrent();
+} else if (activeTab === 'salary' && typeof resumeSalary === 'function'){
+resumeSalary();
+}
 if (typeof updateFab === 'function') updateFab();
+if (typeof _tabScrollY !== 'undefined' && typeof window.scrollTo === 'function'){
+var targetY = _tabScrollY[activeTab] || 0;
+window.scrollTo(0, targetY);
+}
 });
 document.addEventListener('change', function(e){
 var id = (e.target && e.target.id) || '';
