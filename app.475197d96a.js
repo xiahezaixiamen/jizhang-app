@@ -317,6 +317,9 @@ function projectRuleDates(versions, fromIso, toIso, ruleId, skips, limit){
 if (!versions || !versions.length || !fromIso || !toIso || fromIso > toIso) return [];
 var cfg = versions[versions.length - 1];
 if (!cfg || !cfg.enabled || !(cfg.amount > 0)) return [];
+var endCap = String(cfg.endDate || cfg.end_date || '').trim();
+if (endCap && endCap < toIso) toIso = endCap;
+if (fromIso > toIso) return [];
 var anchorIso = versions[0].effectiveFrom;
 var anchor = isoToDayNum(anchorIso);
 var startIso = anchorIso && anchorIso > fromIso ? anchorIso : fromIso;
@@ -400,6 +403,37 @@ var from = afterToday ? shiftDate(t0, 1) : t0;
 var dates = projectRuleDates(rule.versions, from, shiftDate(t0, 370), rule.ruleId, skipMap(), 1);
 return dates[0] || '';
 }
+/* 根据起始日、周期和总期数，精准推算最后一期（第 count 次）的扣款日期，供分期自动停扣使用 */
+function nthRuleChargeDate(cfg, anchorIso, fromIso, count){
+var n = Math.floor(Number(count) || 0);
+if (!anchorIso || n < 1) return '';
+if (n > 360) n = 360;
+var cyc = ruleCycleOf(cfg);
+var spanDays = cyc === 'yearly' ? (n * 370 + 30)
+: cyc === 'quarterly' ? (n * 95 + 30)
+: cyc === 'monthly' ? (n * 32 + 30)
+: cyc === 'weekly' ? (n * 7 + 14)
+: (n * 2 + 14);
+var ver = [{
+effectiveFrom: anchorIso,
+amount: 1,
+enabled: true,
+cycle: cyc,
+weekdaysOnly: cyc === 'weekday',
+monthlyDay: (+cfg.monthlyDay || 0) || (+anchorIso.slice(8, 10) || 1)
+}];
+var dates = projectRuleDates(ver, fromIso || anchorIso, shiftDate(fromIso || anchorIso, spanDays), '', null, n);
+return dates.length >= n ? dates[n - 1] : (dates[dates.length - 1] || '');
+}
+function remainingRuleCharges(rule, afterToday){
+if (!rule || !rule.current || !rule.current.endDate) return null;
+var cur = rule.current;
+if (!cur.enabled || !(cur.amount > 0)) return 0;
+var t0 = today();
+var from = afterToday ? shiftDate(t0, 1) : t0;
+if (from > cur.endDate) return 0;
+return projectRuleDates(rule.versions, from, cur.endDate, rule.ruleId, skipMap(), 999).length;
+}
 function calcUpcomingPeriod(bounds){
 var b = bounds || periodBounds();
 var t0 = today();
@@ -456,6 +490,157 @@ items: items
 };
 c.upcoming = {key:key, val:val};
 return val;
+}
+/* ================= 共享大额排除名单 + 稳健现金流预测 ================= */
+var DAILY_EXCL_KEY = 'jz_ana_daily_excl';
+var DAILY_FORCE_INCL_KEY = 'jz_daily_force_incl';
+function getDailyExcl(){
+try { return JSON.parse(localStorage.getItem(DAILY_EXCL_KEY) || '{}') || {}; }
+catch(e){ return {}; }
+}
+function setDailyExcl(map){
+try { localStorage.setItem(DAILY_EXCL_KEY, JSON.stringify(map || {})); } catch(e){}
+}
+function getDailyForceIncl(){
+try { return JSON.parse(localStorage.getItem(DAILY_FORCE_INCL_KEY) || '{}') || {}; }
+catch(e){ return {}; }
+}
+function setDailyForceIncl(map){
+try { localStorage.setItem(DAILY_FORCE_INCL_KEY, JSON.stringify(map || {})); } catch(e){}
+}
+function quantileSorted(sorted, p){
+if (!sorted || !sorted.length) return 0;
+var pos = (sorted.length - 1) * p;
+var base = Math.floor(pos), rest = pos - base;
+if (base + 1 < sorted.length) return sorted[base] + rest * (sorted[base + 1] - sorted[base]);
+return sorted[base];
+}
+function robustDayRate(vals){
+if (!vals || !vals.length) return 0;
+var s = vals.slice().sort(function(a, b){ return a - b; });
+var cap = Infinity;
+if (s.length >= 5){
+var q1 = quantileSorted(s, 0.25), med = quantileSorted(s, 0.5), q3 = quantileSorted(s, 0.75);
+cap = Math.max(q3 + 1.5 * (q3 - q1), med * 3, 150);
+}
+var sum = 0;
+for (var i = 0; i < s.length; i++) sum += (s[i] > cap ? cap : s[i]);
+return Math.round((sum / s.length) * 100) / 100;
+}
+function calcCashflowForecast(bounds){
+var b = bounds || periodBounds();
+var t0 = today();
+var upcoming = calcUpcomingPeriod(b);
+var dailySum = sumRole('daily');
+var leftDays = Math.max(1, isoToDayNum(b.to) - isoToDayNum(t0) + 1);
+var from30 = shiftDate(t0, -29);
+var earliest = '';
+(db.transactions || []).forEach(function(t){
+if (t.date && t.date <= t0 && (!earliest || t.date < earliest)) earliest = t.date;
+});
+(db.accounts || []).forEach(function(a){
+if (!a.archived && a.initial_date && a.initial_date <= t0 && (!earliest || a.initial_date < earliest)){
+earliest = a.initial_date;
+}
+});
+var winStart = (earliest && earliest > from30 && earliest <= t0) ? earliest : from30;
+var winStartNum = isoToDayNum(winStart), t0Num = isoToDayNum(t0), toNum = isoToDayNum(b.to);
+var windowDays = Math.max(1, t0Num - winStartNum + 1);
+var exclMap = getDailyExcl(), forceInclMap = getDailyForceIncl();
+/* 仅取手动日常支出（排除自动固定支出，避免与未来待扣重复计算；spendIn 已自动处理报销开关） */
+var rawManual = spendIn(winStart, t0).filter(function(t){ return !t.auto; });
+var manualExcluded = [], candidates = [];
+rawManual.forEach(function(t){
+if (t.id && exclMap[t.id]) manualExcluded.push(t);
+else candidates.push(t);
+});
+/* 单笔异常大额检测：自动识别类似 ¥1000 分期/大额购物等显著拉歪 30 天均值的离群消费 */
+var txFence = Infinity;
+if (candidates.length >= 4){
+var amts = candidates.map(function(t){ return t.amount; }).sort(function(a, b){ return a - b; });
+var q1 = quantileSorted(amts, 0.25), med = quantileSorted(amts, 0.5), q3 = quantileSorted(amts, 0.75);
+txFence = Math.max(q3 + 1.5 * (q3 - q1), med * 3, 200);
+}
+var autoOutliers = [], forcedIncluded = [], normalTxs = [];
+candidates.forEach(function(t){
+if (t.amount >= txFence){
+if (t.id && forceInclMap[t.id]){
+forcedIncluded.push(t);
+normalTxs.push(t);
+} else {
+autoOutliers.push(t);
+}
+} else {
+normalTxs.push(t);
+}
+});
+autoOutliers.sort(function(a, b){ return b.amount - a.amount; });
+manualExcluded.sort(function(a, b){ return b.amount - a.amount; });
+var byDay = {}, catMap = {};
+normalTxs.forEach(function(t){
+byDay[t.date] = (byDay[t.date] || 0) + t.amount;
+var cat = t.category || '其他';
+catMap[cat] = (catMap[cat] || 0) + t.amount;
+});
+var allDays = [], workDays = [], weekendDays = [];
+for (var n = winStartNum; n <= t0Num; n++){
+var iso = dayNumToIso(n);
+var v = byDay[iso] || 0;
+allDays.push(v);
+var wd = new Date(n * 86400000).getUTCDay();
+if (wd === 0 || wd === 6) weekendDays.push(v);
+else workDays.push(v);
+}
+var overallRate = robustDayRate(allDays);
+var workdayRate = workDays.length >= 3 ? robustDayRate(workDays) : overallRate;
+var weekendRate = weekendDays.length >= 2 ? robustDayRate(weekendDays) : overallRate;
+var todayWd = new Date(t0Num * 86400000).getUTCDay();
+var todayRate = (todayWd === 0 || todayWd === 6) ? weekendRate : workdayRate;
+var spentTodayNormal = byDay[t0] || 0;
+var todayRemainEst = (t0Num <= toNum) ? Math.max(0, todayRate - spentTodayNormal) : 0;
+var futureWorkdays = 0, futureWeekends = 0;
+for (var fn = t0Num + 1; fn <= toNum; fn++){
+var fwd = new Date(fn * 86400000).getUTCDay();
+if (fwd === 0 || fwd === 6) futureWeekends++;
+else futureWorkdays++;
+}
+var estDailyTotal = Math.round((todayRemainEst + futureWorkdays * workdayRate + futureWeekends * weekendRate) * 100) / 100;
+var estTotalRemaining = Math.round((upcoming.total + estDailyTotal) * 100) / 100;
+var safeSpendable = Math.round((dailySum - upcoming.total) * 100) / 100;
+var safeDaily = Math.round((safeSpendable / leftDays) * 100) / 100;
+var projectedEndBalance = Math.round((dailySum - estTotalRemaining) * 100) / 100;
+var estDailyAvg = Math.round((estDailyTotal / leftDays) * 100) / 100;
+var topCats = Object.keys(catMap).map(function(k){
+return {category: k, amount: Math.round(catMap[k] * 100) / 100};
+}).sort(function(a, b){ return b.amount - a.amount; }).slice(0, 6);
+return {
+bounds: b,
+winStart: winStart,
+windowDays: windowDays,
+leftDays: leftDays,
+futureWorkdays: futureWorkdays,
+futureWeekends: futureWeekends,
+dailySum: Math.round(dailySum * 100) / 100,
+upcoming: upcoming,
+safeSpendable: safeSpendable,
+safeDaily: safeDaily,
+overallRate: overallRate,
+workdayRate: workdayRate,
+weekendRate: weekendRate,
+spentTodayNormal: Math.round(spentTodayNormal * 100) / 100,
+todayRemainEst: Math.round(todayRemainEst * 100) / 100,
+estDailyTotal: estDailyTotal,
+estDailyAvg: estDailyAvg,
+estTotalRemaining: estTotalRemaining,
+projectedEndBalance: projectedEndBalance,
+txFence: isFinite(txFence) ? Math.round(txFence * 100) / 100 : null,
+autoOutliers: autoOutliers,
+manualExcluded: manualExcluded,
+forcedIncluded: forcedIncluded,
+normalCount: normalTxs.length,
+hasHistory: normalTxs.length > 0 || autoOutliers.length > 0,
+topCats: topCats
+};
 }
 function extractTags(note){
 var s = String(note || '');
@@ -1317,6 +1502,7 @@ accountId: v.accountId || '', category: v.category || '其他',
 weekdaysOnly: v.weekdaysOnly === true, monthlyDay: +v.monthlyDay || 0,
 cycle: v.cycle || '',
 note: v.note || '',
+endDate: v.endDate || v.end_date || '',
 enabled: v.enabled !== false, reimbursable: !!v.reimbursable
 };
 });
@@ -2037,10 +2223,11 @@ heroVal.className = 'ov-hero-val' + (!privacyOn && dailySum < -0.005 ? ' red' : 
 heroVal.innerHTML = rollSpan(dailySum, fmtHeroAmt(moneyShort(dailySum)));
 }
 /* 总览主卡冷暖氛围光晕：隐私模式下严格清除，不泄露任何数值或比例 */
-var upcoming = typeof calcUpcomingPeriod === 'function' ? calcUpcomingPeriod(bounds) : {fixedTotal:0, dcaTotal:0, total:0, items:[]};
-var leftDays = Math.max(1, daysBetween(today(), bounds.to) + 1);
-var safeSpendable = dailySum - upcoming.total;
-var safeDaily = safeSpendable / leftDays;
+var forecast = typeof calcCashflowForecast === 'function' ? calcCashflowForecast(bounds) : null;
+var upcoming = forecast ? forecast.upcoming : (typeof calcUpcomingPeriod === 'function' ? calcUpcomingPeriod(bounds) : {fixedTotal:0, dcaTotal:0, total:0, items:[]});
+var leftDays = forecast ? forecast.leftDays : Math.max(1, daysBetween(today(), bounds.to) + 1);
+var safeSpendable = forecast ? forecast.safeSpendable : (dailySum - upcoming.total);
+var safeDaily = forecast ? forecast.safeDaily : (safeSpendable / leftDays);
 var budgetObj = typeof loadBudgets === 'function' ? loadBudgets() : {total:0};
 var totalBudget = Number(budgetObj && budgetObj.total) || 0;
 var heroEl = document.getElementById('ov-hero');
@@ -2049,7 +2236,7 @@ var aura = '';
 if (!privacyOn){
 var budgetRatio = totalBudget > 0 ? m.expense / totalBudget : 0;
 if (dailySum < -0.005 || safeSpendable < -0.005 || budgetRatio >= 1) aura = 'warm';
-else if (budgetRatio >= 0.8 || m.balance < -0.005) aura = 'amber';
+else if (budgetRatio >= 0.8 || m.balance < -0.005 || (forecast && forecast.hasHistory && forecast.projectedEndBalance < -0.005)) aura = 'amber';
 else if (m.balance > 0.005 && dailySum > 0) aura = 'cool';
 }
 if (aura) heroEl.setAttribute('data-aura', aura);
@@ -2075,9 +2262,9 @@ safeBar.style.display = '';
 safeBar.innerHTML =
 '<div class="ov-safe-info">' +
 '<span class="ov-safe-lab">真实安全日均 <b>' + PRIVACY_MASK + '</b></span>' +
-'<span class="ov-safe-sub">隐私模式已隐藏待扣与日均</span>' +
+'<span class="ov-safe-sub">隐私模式已隐藏待扣与预测</span>' +
 '</div>' +
-'<span class="ov-safe-pill is-priv">未来待扣 ' + PRIVACY_MASK + '</span>';
+'<span class="ov-safe-pill is-priv">现金流预测 ' + PRIVACY_MASK + '</span>';
 } else if (!dailyN){
 safeBar.style.display = 'none';
 safeBar.innerHTML = '';
@@ -2087,6 +2274,14 @@ var budgetSafeDaily = totalBudget > 0 ? ((totalBudget - m.expense - upcoming.fix
 var subParts = ['余 ' + leftDays + ' 天'];
 if (safeSpendable < -0.005){
 subParts.push('待扣后缺口 ' + moneyShort(-safeSpendable));
+} else if (forecast && forecast.hasHistory){
+subParts.push('预计日常 ' + moneyShort(forecast.estDailyTotal));
+subParts.push(forecast.projectedEndBalance < -0.005
+? '期末预计缺口 ' + moneyShort(-forecast.projectedEndBalance)
+: '期末预计余 ' + moneyShort(forecast.projectedEndBalance));
+if (forecast.autoOutliers.length){
+subParts.push('已滤 ' + forecast.autoOutliers.length + ' 笔大额');
+}
 } else {
 subParts.push(upcoming.total > 0 ? '扣待扣后可用 ' + moneyShort(safeSpendable) : '本期暂无待扣');
 }
@@ -2096,13 +2291,18 @@ subParts.push('预算口径 ' + money(Math.max(0, budgetSafeDaily)) + '/天');
 var safeDailyTxt = safeSpendable < -0.005
 ? '<b class="red">¥0.00/天</b>'
 : '<b>' + money(safeDaily) + '/天</b>';
+var pillTotal = forecast ? forecast.estTotalRemaining : upcoming.total;
+var pillText = upcoming.total > 0 && (!forecast || !forecast.hasHistory)
+? '未来待扣 ' + moneyShort(upcoming.total) + ' ›'
+: (pillTotal > 0 ? '预计流出 ' + moneyShort(pillTotal) + ' ›' : '现金流预测 ›');
+var pillWarn = forecast && forecast.hasHistory && forecast.projectedEndBalance < -0.005;
 safeBar.innerHTML =
 '<div class="ov-safe-info">' +
 '<span class="ov-safe-lab">真实安全日均 ' + safeDailyTxt + '</span>' +
 '<span class="ov-safe-sub">' + esc(subParts.join(' · ')) + '</span>' +
 '</div>' +
-'<button type="button" class="ov-safe-pill' + (upcoming.total > 0 ? ' has-due' : '') + '" data-act="ov-upcoming">' +
-(upcoming.total > 0 ? '未来待扣 ' + moneyShort(upcoming.total) + ' ›' : '待扣明细 ›') +
+'<button type="button" class="ov-safe-pill' + (pillWarn ? ' is-warn' : (pillTotal > 0 ? ' has-due' : '')) + '" data-act="ov-upcoming">' +
+pillText +
 '</button>';
 }
 }
@@ -2445,39 +2645,151 @@ if (typeof openModal === 'function'){
 openModal('月度结余评估说明', body, function(){ return true; }, '知道了', true);
 }
 }
-function openUpcomingModal(){
-if (privacyOn) return;
+var _cfAiCtrl = null;
+function renderCfMarkdown(text){
+function inline(s){
+return esc(s)
+.replace(/`([^`\n]+)`/g, '<code>$1</code>')
+.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+}
+var lines = String(text || '').replace(/\r\n?/g, '\n').split('\n');
+var out = [], inUl = false;
+function closeUl(){ if (inUl){ out.push('</ul>'); inUl = false; } }
+lines.forEach(function(raw){
+var line = raw.trim();
+if (!line){ closeUl(); return; }
+var h = /^#{1,4}\s+(.+)$/.exec(line);
+if (h){ closeUl(); out.push('<h5>' + inline(h[1]) + '</h5>'); return; }
+var li = /^[-*•]\s+(.+)$/.exec(line) || /^\d+\.\s+(.+)$/.exec(line);
+if (li){
+if (!inUl){ out.push('<ul>'); inUl = true; }
+out.push('<li>' + inline(li[1]) + '</li>');
+return;
+}
+closeUl();
+out.push('<p>' + inline(line) + '</p>');
+});
+closeUl();
+return out.join('');
+}
+function buildCfAiPayload(fc, m, totalBudget){
+var goal = typeof loadSurplusGoal === 'function' ? loadSurplusGoal() : 0;
+return {
+今天: today(),
+统计周期: fc.bounds.from + ' 至 ' + fc.bounds.to,
+剩余天数: fc.leftDays,
+后续工作日天数: fc.futureWorkdays,
+后续周末天数: fc.futureWeekends,
+当前日常可用余额: fc.dailySum,
+本期已支出: Math.round((m.expense || 0) * 100) / 100,
+本期已结余: Math.round((m.balance || 0) * 100) / 100,
+月度总预算: totalBudget || 0,
+月度结余目标: goal || 0,
+未来确定待扣汇总: {
+固定支出待扣: fc.upcoming.fixedTotal,
+定投待扣: fc.upcoming.dcaTotal,
+明细: fc.upcoming.items.slice(0, 12).map(function(it){
+return {日期: it.date, 类型: it.kind === AUTO_KIND.DCA ? '定投' : '固定支出', 名称: it.label, 分类: it.category || '', 金额: it.amount};
+})
+},
+近期稳健日常模型: {
+采样天数: fc.windowDays,
+工作日稳健日均: fc.workdayRate,
+周末稳健日均: fc.weekendRate,
+今日已花日常: fc.spentTodayNormal,
+预计剩余日常总花销: fc.estDailyTotal,
+期末预计活期余钱: fc.projectedEndBalance,
+主要日常分类: fc.topCats
+},
+被过滤异常大额: fc.autoOutliers.slice(0, 8).map(function(t){
+return {日期: t.date, 分类: t.category || '其他', 备注: t.note || '', 金额: t.amount, 来源: '算法自动过滤'};
+}).concat(fc.manualExcluded.slice(0, 6).map(function(t){
+return {日期: t.date, 分类: t.category || '其他', 备注: t.note || '', 金额: t.amount, 来源: '用户手动排除'};
+}))
+};
+}
+function renderUpcomingModalHtml(){
 var bounds = ovSpendPeriod();
-var up = typeof calcUpcomingPeriod === 'function' ? calcUpcomingPeriod(bounds) : {fixedTotal:0, dcaTotal:0, total:0, items:[]};
-var dailySum = sumRole('daily');
-var leftDays = Math.max(1, daysBetween(today(), bounds.to) + 1);
-var safeSpendable = dailySum - up.total;
-var safeDaily = safeSpendable / leftDays;
+var fc = typeof calcCashflowForecast === 'function'
+? calcCashflowForecast(bounds)
+: {
+bounds: bounds, windowDays: 30, leftDays: Math.max(1, daysBetween(today(), bounds.to) + 1),
+futureWorkdays: 0, futureWeekends: 0, dailySum: sumRole('daily'),
+upcoming: typeof calcUpcomingPeriod === 'function' ? calcUpcomingPeriod(bounds) : {fixedTotal:0, dcaTotal:0, total:0, items:[]},
+safeSpendable: 0, safeDaily: 0, workdayRate: 0, weekendRate: 0, spentTodayNormal: 0,
+estDailyTotal: 0, estTotalRemaining: 0, projectedEndBalance: 0, txFence: null,
+autoOutliers: [], manualExcluded: [], forcedIncluded: [], hasHistory: false, topCats: []
+};
+var up = fc.upcoming;
 var m = periodStats(periodKey());
 var budgetObj = typeof loadBudgets === 'function' ? loadBudgets() : {total:0};
 var totalBudget = Number(budgetObj && budgetObj.total) || 0;
-var html = '<div class="insight-detail">' +
-'<div class="note">' + esc(bounds.from) + ' 至 ' + esc(bounds.to) + ' · 剩余 ' + leftDays + ' 天（含今天）</div>' +
-'<table><thead><tr><th>资金口径</th><th class="num">金额</th></tr></thead><tbody>' +
-'<tr><td>当前日常可用余额</td><td class="num">' + money(dailySum) + '</td></tr>' +
-'<tr><td>本期剩余固定支出待扣</td><td class="num neg">−' + money(up.fixedTotal) + '</td></tr>' +
-'<tr><td>本期剩余定投待扣</td><td class="num">−' + money(up.dcaTotal) + '</td></tr>' +
-'<tr><td><b>扣待扣后安全可用</b></td><td class="num' + (safeSpendable < -0.005 ? ' neg' : ' pos') + '"><b>' + money(safeSpendable) + '</b></td></tr>' +
-'<tr><td><b>资金安全日均额度</b></td><td class="num"><b>' + money(Math.max(0, safeDaily)) + ' / 天</b></td></tr>' +
+var ruleMap = {};
+if (typeof fixedRules === 'function'){
+fixedRules().forEach(function(r){ ruleMap[r.ruleId] = r; });
+}
+var html = '<div class="insight-detail cf-modal">' +
+'<div class="note">' + esc(bounds.from) + ' 至 ' + esc(bounds.to) + ' · 剩余 ' + fc.leftDays + ' 天（含今天，后续 ' +
+fc.futureWorkdays + ' 工作日 / ' + fc.futureWeekends + ' 周末）</div>' +
+'<table><thead><tr><th>资金与预测口径</th><th class="num">金额</th></tr></thead><tbody>' +
+'<tr><td>当前日常可用余额</td><td class="num">' + money(fc.dailySum) + '</td></tr>' +
+'<tr><td>确定待扣 · 固定支出 / 订阅</td><td class="num neg">−' + money(up.fixedTotal) + '</td></tr>' +
+'<tr><td>确定待扣 · 定投计划</td><td class="num">−' + money(up.dcaTotal) + '</td></tr>' +
+'<tr><td><b>扣待扣后安全可用</b></td><td class="num' + (fc.safeSpendable < -0.005 ? ' neg' : ' pos') + '"><b>' + money(fc.safeSpendable) + '</b></td></tr>' +
+'<tr><td><b>资金安全日均额度</b></td><td class="num"><b>' + money(Math.max(0, fc.safeDaily)) + ' / 天</b></td></tr>' +
+(fc.hasHistory
+? '<tr><td>预计日常花销 <small class="muted">（近 ' + fc.windowDays + ' 天稳健惯性）</small></td><td class="num neg">−' + money(fc.estDailyTotal) + '</td></tr>' +
+'<tr><td><b>期末预计活期余钱</b></td><td class="num' + (fc.projectedEndBalance < -0.005 ? ' neg' : ' pos') + '"><b>' + money(fc.projectedEndBalance) + '</b></td></tr>'
+: '') +
 (totalBudget > 0
 ? '<tr><td>预算口径日均（扣待扣固定）</td><td class="num">' +
-money(Math.max(0, (totalBudget - m.expense - up.fixedTotal) / leftDays)) + ' / 天</td></tr>'
+money(Math.max(0, (totalBudget - m.expense - up.fixedTotal) / fc.leftDays)) + ' / 天</td></tr>'
 : '') +
 '</tbody></table>';
-html += '<div class="note">未来待扣明细（' + up.items.length + ' 笔）</div>';
+if (fc.hasHistory){
+html += '<div class="cf-rate-chips">' +
+'<span class="cf-chip">工作日基线 <b>' + money(fc.workdayRate) + '/天</b></span>' +
+'<span class="cf-chip">周末基线 <b>' + money(fc.weekendRate) + '/天</b></span>' +
+'<span class="cf-chip">今日已花 <b>' + money(fc.spentTodayNormal) + '</b></span>' +
+'</div>';
+}
+/* 异常大额与排除项透明控制区 */
+var outlierRows = [];
+fc.autoOutliers.forEach(function(t){ outlierRows.push({tx: t, mode: 'auto'}); });
+fc.forcedIncluded.forEach(function(t){ outlierRows.push({tx: t, mode: 'forced'}); });
+fc.manualExcluded.forEach(function(t){ outlierRows.push({tx: t, mode: 'manual'}); });
+if (outlierRows.length){
+html += '<div class="cf-sec">' +
+'<div class="cf-sec-hd"><span>异常大额与排除项（' + outlierRows.length + ' 笔）</span>' +
+(fc.txFence ? '<small class="muted">单笔 ≥ ' + money(fc.txFence) + ' 自动过滤</small>' : '') +
+'</div>' +
+'<div class="day-lines">' + outlierRows.map(function(o){
+var t = o.tx;
+var tagTxt = o.mode === 'auto' ? '自动过滤' : (o.mode === 'forced' ? '已计入' : '手动排除');
+var tagCls = o.mode === 'forced' ? 'tag-ok' : 'tag-off';
+var btnAct = o.mode === 'auto' ? 'cf-include' : (o.mode === 'forced' ? 'cf-refilter' : 'cf-unexcl');
+var btnTxt = o.mode === 'auto' ? '改回计入' : (o.mode === 'forced' ? '重新过滤' : '恢复计入');
+return '<div class="list-item cf-outlier-row"><span class="grow"><span>' +
+(typeof catIcon === 'function' ? catIcon(t.category || '其他') + ' ' : '') +
+esc(t.note || t.category || '大额支出') + ' <small class="muted">' + esc(t.date.slice(5)) + '</small></span>' +
+'<span class="tag ' + tagCls + '">' + tagTxt + '</span></span>' +
+'<span class="amt neg">−' + num(t.amount) + '</span>' +
+'<button type="button" class="btn btn-sm cf-tog-btn" data-cf-act="' + btnAct + '" data-tx-id="' + esc(t.id) + '">' + btnTxt + '</button></div>';
+}).join('') + '</div></div>';
+}
+html += '<div class="note">未来确定待扣明细（' + up.items.length + ' 笔）</div>';
 if (up.items.length){
 html += '<div class="day-lines">' + up.items.map(function(it){
 var isDca = it.kind === AUTO_KIND.DCA;
 var fromAcc = accountById(it.accountId), toAcc = it.toAccountId ? accountById(it.toAccountId) : null;
+var rObj = !isDca && it.ruleId ? ruleMap[it.ruleId] : null;
+var remN = (rObj && rObj.current && rObj.current.endDate && typeof remainingRuleCharges === 'function')
+? remainingRuleCharges(rObj, true) : null;
 var sub = it.date.slice(5) + ' ' + (typeof ledWeekday === 'function' ? ledWeekday(it.date) : '') +
 (isDca
 ? ' · ' + (fromAcc ? fromAcc.name : '?') + ' → ' + (toAcc ? toAcc.name : '?')
-: ' · ' + (fromAcc ? fromAcc.name : '?'));
+: ' · ' + (fromAcc ? fromAcc.name : '?')) +
+(remN !== null ? ' · 分期剩 ' + remN + ' 期' : '');
 return '<div class="list-item"><span class="grow"><span>' +
 (!isDca && typeof catIcon === 'function' ? catIcon(it.category) + ' ' : '') +
 esc(it.label) + ' <small class="muted">' + esc(sub) + '</small></span>' +
@@ -2487,8 +2799,101 @@ esc(it.label) + ' <small class="muted">' + esc(sub) + '</small></span>' +
 } else {
 html += emptyBox('本期剩余日期内暂无预扣的固定支出或定投计划');
 }
+/* DeepSeek AI 现金流预判区（按需触发） */
+var hasAiKey = typeof deepseekBill !== 'undefined' && deepseekBill && deepseekBill.hasKey && deepseekBill.hasKey();
+var aiPayload = buildCfAiPayload(fc, m, totalBudget);
+var cachedText = (hasAiKey && deepseekBill.getCachedForecast) ? deepseekBill.getCachedForecast(aiPayload) : '';
+html += '<div class="cf-ai-box" id="cf-ai-box">' +
+'<div class="cf-ai-head">' +
+'<div><b>AI 现金流预判</b><span class="muted small">结合备注判别分期/偶发大额并给出控费建议</span></div>' +
+(hasAiKey
+? '<button type="button" class="btn btn-sm btn-primary" id="cf-ai-run-btn" data-cf-act="cf-ai-run">' + (cachedText ? '重新评估' : 'AI 预判') + '</button>'
+: '<button type="button" class="btn btn-sm" data-cf-act="cf-ai-go-cfg">去配置 Key</button>') +
+'</div>' +
+'<div id="cf-ai-out" class="cf-ai-md">' +
+(cachedText ? renderCfMarkdown(cachedText)
+: (!hasAiKey ? '<p class="muted small" style="margin:0">在「数据 → AI 设置」填入 DeepSeek API Key 后即可一键启用（仅发送脱敏汇总，不传账户名）。</p>' : '')) +
+'</div>' +
+'</div>';
 html += '</div>';
-openModal('未来待扣与安全日均', html, function(){ return true; }, '关闭', true);
+return {html: html, payload: aiPayload};
+}
+function bindUpcomingModalEvents(aiPayload){
+var body = document.getElementById('modal-body');
+if (!body) return;
+body.onclick = function(ev){
+var btn = ev.target && ev.target.closest ? ev.target.closest('[data-cf-act]') : null;
+if (!btn) return;
+var act = btn.getAttribute('data-cf-act');
+var txId = btn.getAttribute('data-tx-id') || '';
+if (act === 'cf-include' && txId){
+var f = getDailyForceIncl(); f[txId] = 1; setDailyForceIncl(f);
+renderOverview();
+refreshUpcomingModal();
+return;
+}
+if (act === 'cf-refilter' && txId){
+var f2 = getDailyForceIncl(); delete f2[txId]; setDailyForceIncl(f2);
+renderOverview();
+refreshUpcomingModal();
+return;
+}
+if (act === 'cf-unexcl' && txId){
+var ex = getDailyExcl(); delete ex[txId]; setDailyExcl(ex);
+renderOverview();
+refreshUpcomingModal();
+return;
+}
+if (act === 'cf-ai-go-cfg'){
+closeModal();
+if (typeof switchTab === 'function') switchTab('data');
+return;
+}
+if (act === 'cf-ai-run'){
+runCashflowAi(aiPayload, !!btn.dataset.hasResult || btn.textContent === '重新评估');
+}
+};
+}
+function refreshUpcomingModal(){
+var body = document.getElementById('modal-body');
+if (!body) return;
+var res = renderUpcomingModalHtml();
+body.innerHTML = res.html;
+bindUpcomingModalEvents(res.payload);
+}
+async function runCashflowAi(payload, force){
+if (privacyOn) return;
+if (typeof deepseekBill === 'undefined' || !deepseekBill || !deepseekBill.forecastCashflow) return;
+var btn = document.getElementById('cf-ai-run-btn');
+var out = document.getElementById('cf-ai-out');
+if (!out) return;
+if (_cfAiCtrl){ try { _cfAiCtrl.abort(); } catch(e){} }
+var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+_cfAiCtrl = ctrl;
+if (btn){ btn.disabled = true; btn.textContent = '评估中…'; }
+out.innerHTML = '<div class="cf-ai-loading"><span class="upd-dot"></span>DeepSeek 正在分析你的大额记录与剩余现金流…</div>';
+try {
+var r = await deepseekBill.forecastCashflow(payload, ctrl, {force: !!force});
+if (_cfAiCtrl !== ctrl) return;
+out.innerHTML = renderCfMarkdown(r.text);
+if (btn){ btn.disabled = false; btn.textContent = '重新评估'; btn.dataset.hasResult = '1'; }
+} catch(e){
+if (_cfAiCtrl !== ctrl) return;
+if (e && e.name === 'AbortError') return;
+out.innerHTML = '<p class="cf-ai-err">' + esc((e && e.message) || 'AI 评估失败，请稍后重试') + '</p>';
+if (btn){ btn.disabled = false; btn.textContent = '重试评估'; }
+} finally {
+if (_cfAiCtrl === ctrl) _cfAiCtrl = null;
+}
+}
+function openUpcomingModal(){
+if (privacyOn) return;
+var res = renderUpcomingModalHtml();
+openModal('未来待扣与现金流预测', res.html, function(){ return true; }, '关闭', true);
+modalReturn = function(){
+if (_cfAiCtrl){ try { _cfAiCtrl.abort(); } catch(e){} _cfAiCtrl = null; }
+};
+bindUpcomingModalEvents(res.payload);
 }
 if (typeof ACTIONS !== 'undefined') ACTIONS['ov-upcoming'] = openUpcomingModal;
 function metricCard(lab, val, foot, cls, ri){
@@ -3575,15 +3980,7 @@ plugins:{legend:{display:false}, tooltip:{enabled:false},
 title:{display:true, text:'所选区间内还没有足够的数据点', color:cssv('--ink-faint','rgba(60,60,67,.45)'), font:{size:12, weight:'400'}}}})});
 }
 /* 近 30 天每日支出：与洞察区「近 30 天支出」同口径（含自动支出、排除报销与未来），
-并支持点击某天手动排除大额/分期支出，避免拉高日均。 */
-var DAILY_EXCL_KEY = 'jz_ana_daily_excl';
-function getDailyExcl(){
-try { return JSON.parse(localStorage.getItem(DAILY_EXCL_KEY) || '{}') || {}; }
-catch(e){ return {}; }
-}
-function setDailyExcl(map){
-try { localStorage.setItem(DAILY_EXCL_KEY, JSON.stringify(map || {})); } catch(e){}
-}
+并支持点击某天手动排除大额/分期支出，与总览现金流预测共享排除名单。 */
 function openAnaDailyDayModal(iso){
 var rows = spendIn(iso, iso);
 if (!rows.length) return;
@@ -3748,6 +4145,11 @@ return c.size;
 CHANGELOG 第一条的 v 必须等于当前版本（release.py 会校验），
 所以「版本号」和「这次改了什么」永远不会对不上；只写用户看得懂的改动。 */
 var CHANGELOG = [
+{v:'181', date:'2026-12-09', items:[
+'固定支出新增「到期日 / 总期数」设置，分期结清后自动停止扣款并展示剩余期数',
+'总览安全日均额度升级为稳健现金流预测：结合固定待扣与过去 30 天日常均值，自动剔除大额分期/异常单笔支出，并支持按工作日/周末分别估算与手动恢复计入',
+'未来花销弹窗支持一键调用 DeepSeek AI 结合历史消费节奏预判月底结余风险'
+]},
 {v:'180', date:'2026-12-09', items:[
 '优化数据页「版本更新」下方各卡片按钮与布局层次：升级为微圆角按钮、状态指示灯、备份功能磁贴与分组列表行，消除云同步网格留白'
 ]},
@@ -5216,15 +5618,19 @@ var acc = accountById(c.accountId), invalid = !acc;
 var cyc = ruleCycleOf(c);
 var isPeriodic = cyc === 'weekly' || cyc === 'monthly' || cyc === 'quarterly' || cyc === 'yearly';
 var future = !!(isPeriodic && r.start > t0);
+var nextDt = (c.enabled && !invalid && c.amount > 0) ? nextRuleChargeDate(r, true) : '';
+var remCount = c.endDate ? remainingRuleCharges(r, true) : null;
+var expired = !!(c.endDate && c.enabled && !invalid && !future && !nextDt && c.endDate <= t0);
 var tag = future
 ? '<span class="tag tag-wait">待首次扣款</span>'
+: expired
+? '<span class="tag tag-off">已结清</span>'
 : !c.enabled
 ? '<span class="tag tag-off">已停用</span>'
 : invalid
 ? '<span class="tag tag-bad">账户失效</span>'
 : '<span class="tag tag-ok">运行中</span>';
 var freq = ruleCycleLabel(c, r.start);
-var nextDt = (c.enabled && !invalid && c.amount > 0) ? nextRuleChargeDate(r, true) : '';
 var titleLine = c.note
 ? '<div class="fx-name"><b>' + esc(c.note) + '</b><span class="tag tag-off">' + esc(c.category) + '</span></div>'
 : '';
@@ -5234,12 +5640,18 @@ var top = '<div class="fx-top">' +
 (c.reimbursable
 ? '<span class="tag tag-wait">报销</span>'
 : '') + '</div>';
+var endInfo = c.endDate
+? (expired
+? '<br>已于 ' + esc(c.endDate) + ' 扣满停扣'
+: '<br>至 ' + esc(c.endDate) + (remCount !== null ? '（剩 ' + remCount + ' 期）' : ''))
+: '';
 var meta = '<div class="fx-meta">' + (c.note ? '' : esc(c.category) + ' · ') +
 esc(acc ? acc.name : '账户已删除') + '<br>' +
 '本期 ' + s.mCount + ' 笔 ' + money(s.mTotal) +
 ' · 累计 ' + s.count + ' 笔 ' + money(s.total) + '<br>' +
 (isPeriodic ? '首次 ' : '起始 ') + esc(r.start) +
 (nextDt ? ' · 下次 ' + esc(nextDt.slice(5)) : (s.last ? ' · 最近 ' + esc(s.last) : '')) +
+endInfo +
 (future ? '<br>到首次扣款日之前不产生支出' : '') + '</div>';
 var warn = invalid
 ? '<div class="fx-meta" style="color:var(--red)">扣款账户已删除，期间不产生支出，请点「编辑」重新指定。</div>'
@@ -5299,6 +5711,53 @@ var startField = isNew
 '（已生效，不可修改）</label>' +
 '<input type="date" value="' + esc(rule.start) + '" disabled></div>';
 var firstTouched = false;
+var endModeInit = (c && c.endDate) ? 'date' : 'none';
+function calcModalEndDate(){
+var modeEl = document.getElementById('fx-end-mode');
+if (!modeEl) return '';
+var mode = modeEl.value;
+if (mode === 'none') return '';
+if (mode === 'date') return String((document.getElementById('fx-end-date') || {}).value || '').trim();
+var cnt = Math.floor(Number((document.getElementById('fx-end-count') || {}).value || 0));
+if (!isFinite(cnt) || cnt < 1) return '';
+var calEl = document.getElementById('fx-cal');
+var val = calEl ? calEl.value : calVal;
+var periodic = val === 'weekly' || val === 'monthly' || val === 'quarterly' || val === 'yearly';
+var anchorIso = isNew
+? (periodic
+? (String((document.getElementById('fx-first') || {}).value || '').trim() || today())
+: (isFirst ? (String((document.getElementById('fx-start') || {}).value || '').trim() || today()) : today()))
+: rule.start;
+var fromIso = isNew ? anchorIso : (rule.start > today() ? rule.start : today());
+var md = (val === 'monthly' || val === 'quarterly' || val === 'yearly')
+? ((c && !isNew && c.monthlyDay) ? c.monthlyDay : (+anchorIso.slice(8, 10) || 1))
+: 0;
+return nthRuleChargeDate({cycle: val, monthlyDay: md}, anchorIso, fromIso, cnt);
+}
+function syncEndUI(){
+var modeEl = document.getElementById('fx-end-mode');
+var cntRow = document.getElementById('fx-end-count-row');
+var dtRow = document.getElementById('fx-end-date-row');
+var preview = document.getElementById('fx-end-preview');
+if (!modeEl) return;
+var mode = modeEl.value;
+if (cntRow) cntRow.style.display = mode === 'count' ? '' : 'none';
+if (dtRow) dtRow.style.display = mode === 'date' ? '' : 'none';
+if (!preview) return;
+if (mode === 'count'){
+var cnt = Math.floor(Number((document.getElementById('fx-end-count') || {}).value || 0));
+var endDt = calcModalEndDate();
+preview.textContent = (cnt >= 1 && endDt)
+? (isNew ? '共 ' + cnt + ' 期，将于 ' + endDt + ' 扣完最后一期后自动停扣'
+: '从今天起再扣 ' + cnt + ' 期，将于 ' + endDt + ' 扣完后自动停扣')
+: '请输入 1 至 360 之间的期数';
+} else if (mode === 'date'){
+var dv = String((document.getElementById('fx-end-date') || {}).value || '').trim();
+preview.textContent = dv ? ('含 ' + dv + ' 当天，之后自动停止扣款') : '请选择结束日期';
+} else {
+preview.textContent = '';
+}
+}
 function syncCal(){
 var sel = document.getElementById('fx-cal');
 if (!sel) return;
@@ -5313,7 +5772,7 @@ if (fi && isNew && !firstTouched){
 fi.value = val === 'monthly' ? nextMonthFirst() : today();
 }
 var h = document.getElementById('fx-hint');
-if (!h) return;
+if (h){
 var firstVal = (fi && fi.value) || (rule && rule.start) || today();
 var pLabel = ruleCycleLabel({cycle: val, monthlyDay: +firstVal.slice(8, 10)}, firstVal);
 if (periodic){
@@ -5327,6 +5786,8 @@ h.textContent = '这条规则从今天起生效，不会补算之前的日期，
 } else {
 h.textContent = '本次修改从今天起生效，之前的金额保持不变；当天只按新金额记一次，不会重复。';
 }
+}
+syncEndUI();
 }
 var body =
 '<div class="field"><label for="fx-note">名称 / 备注（可选，支持 #标签）</label>' +
@@ -5357,6 +5818,19 @@ return '<option value="' + esc(a.id) + '"' + (a.id === aid ? ' selected' : '') +
 '<input type="checkbox" id="fx-reimb" style="width:16px;height:16px" ' +
 (c && c.reimbursable ? 'checked' : '') + '> 公司报销（总开关开启时不计入统计）</label></div>' +
 startField +
+'<div class="field"><label for="fx-end-mode">到期自动停扣（分期 / 期限）</label>' +
+'<select id="fx-end-mode">' +
+'<option value="none"' + (endModeInit === 'none' ? ' selected' : '') + '>长期有效（不限期）</option>' +
+'<option value="count">按期数停扣（如分期 6 期）</option>' +
+'<option value="date"' + (endModeInit === 'date' ? ' selected' : '') + '>按结束日期停扣</option>' +
+'</select></div>' +
+'<div class="field" id="fx-end-count-row" style="display:none">' +
+'<label for="fx-end-count">' + (isNew ? '分期总期数（1–360）' : '从今天起剩余期数（1–360）') + '</label>' +
+'<input type="number" id="fx-end-count" min="1" max="360" step="1" inputmode="numeric" value="6"></div>' +
+'<div class="field" id="fx-end-date-row"' + (endModeInit === 'date' ? '' : ' style="display:none"') + '>' +
+'<label for="fx-end-date">结束日期（含当天）</label>' +
+'<input type="date" id="fx-end-date" value="' + esc(c && c.endDate ? c.endDate : '') + '"></div>' +
+'<span class="muted" id="fx-end-preview" style="font-size:11.5px;line-height:1.6;display:block;color:var(--primary)"></span>' +
 '<span class="muted" id="fx-hint" style="font-size:11.5px;line-height:1.7;display:block"></span>' +
 '<span class="muted" style="font-size:11.5px;line-height:1.7;display:block;margin-top:6px">' +
 '自动支出计入本期支出与分类统计、显示在明细里（可逐条删除某一天），净资产随之减少。</span>';
@@ -5368,12 +5842,17 @@ if (isNaN(v) || v < 0){ alert('请填写有效金额（0 表示不记录）'); r
 var cal = document.getElementById('fx-cal').value;
 var periodic = cal === 'weekly' || cal === 'monthly' || cal === 'quarterly' || cal === 'yearly';
 var hasDay = cal === 'monthly' || cal === 'quarterly' || cal === 'yearly';
+var endMode = (document.getElementById('fx-end-mode') || {}).value || 'none';
+var endDate = calcModalEndDate();
+if (endMode === 'count' && !endDate){ alert('请填写有效的分期期数（1–360）'); return false; }
+if (endMode === 'date' && !endDate){ alert('请选择结束日期'); return false; }
 var payload = {
 amount: v,
 accountId: document.getElementById('fx-acct').value,
 category: document.getElementById('fx-cat').value,
 cycle: cal,
 note: (document.getElementById('fx-note').value || '').trim(),
+endDate: endDate,
 weekdaysOnly: cal === 'weekday',
 enabled: document.getElementById('fx-on').value === 'on',
 reimbursable: document.getElementById('fx-reimb').checked
@@ -5408,8 +5887,16 @@ return false;
 });
 var calSel = document.getElementById('fx-cal');
 var firstEl = document.getElementById('fx-first');
+var startEl = document.getElementById('fx-start');
+var endModeEl = document.getElementById('fx-end-mode');
+var endCntEl = document.getElementById('fx-end-count');
+var endDtEl = document.getElementById('fx-end-date');
 if (firstEl) firstEl.addEventListener('change', function(){ firstTouched = true; syncCal(); });
+if (startEl) startEl.addEventListener('change', syncEndUI);
 if (calSel && isNew) calSel.addEventListener('change', syncCal);
+if (endModeEl) endModeEl.addEventListener('change', syncEndUI);
+if (endCntEl) endCntEl.addEventListener('input', syncEndUI);
+if (endDtEl) endDtEl.addEventListener('change', syncEndUI);
 syncCal();
 }
 async function toggleFixed(ruleId){
@@ -5425,6 +5912,7 @@ await api('/api/fixed', {method:'POST', body:{
 ruleId: r.ruleId, amount: c.amount, accountId: c.accountId,
 category: c.category, weekdaysOnly: c.weekdaysOnly,
 monthlyDay: c.monthlyDay || 0, cycle: c.cycle || '', note: c.note || '',
+endDate: c.endDate || '',
 enabled: !c.enabled, reimbursable: !!c.reimbursable
 }});
 await reload();
@@ -8192,6 +8680,7 @@ var key = lsGet(storageKey) || '';
 var remembered = !!key, keyCheck = null, bill = null;
 var verifiedKey = '';
 var readings = createAiCache('jz_ai_bill_readings');
+var forecasts = createAiCache('jz_ai_cf_forecasts');
 var keyInput = document.getElementById('ai-key');
 var visibilityButton = document.getElementById('ai-key-visibility');
 var rememberBox = document.getElementById('ai-remember');
@@ -8508,6 +8997,7 @@ function cents(value){ return Math.round(value * 100); }
 function clearAiHistory(){
 var n = readings.size;
 readings.clear();
+forecasts.clear();
 if (typeof expenseSearch !== 'undefined' && expenseSearch) n += (expenseSearch.forget() || 0);
 return n;
 }
@@ -8670,7 +9160,8 @@ var prompt = [
 '6. 是否需要 AI 总结：若用户问原因归因、消费习惯、建议，或问「最多的是什么」需要一句结论，设 needAnalysis:true（程序会先精确筛选统计，再把脱敏结果交给你总结）。',
 '7. 仅当时间完全无法推算（如“出差那周”）时返回 {"ask":"简短追问"}。勿猜未知行程、勿自己算金额。'
 ].join('\n');
-var data = await request('/chat/completions', key, controller, {
+var ctrl = controller || (typeof AbortController !== 'undefined' ? new AbortController() : {signal: undefined});
+var data = await request('/chat/completions', key, ctrl, {
 model:model, stream:false, thinking:{type:'disabled'}, max_tokens:420,
 response_format:{type:'json_object'},
 messages:[{role:'system', content:prompt},{role:'user', content:JSON.stringify(context)}]
@@ -8686,7 +9177,8 @@ var prompt = [
 '2. 要点拆成 - 列表项，关键金额、分类与结论用 **加粗** 突出；',
 '3. 只依据所给数据，勿编造未出现的金额、笔数或消费项目。'
 ].join('\n');
-var data = await request('/chat/completions', key, controller, {
+var ctrl = controller || (typeof AbortController !== 'undefined' ? new AbortController() : {signal: undefined});
+var data = await request('/chat/completions', key, ctrl, {
 model:model, stream:false, thinking:{type:'disabled'}, max_tokens:650,
 messages:[{role:'system', content:prompt},{role:'user', content:JSON.stringify({问题:question, 数据:summaryData})}]
 });
@@ -8697,7 +9189,8 @@ return text;
 }
 async function normalizeSentence(text, controller){
 var prompt = '把口语记账整理成一句或多句标准支出短句，用中文逗号分隔。每笔格式「时间 事项 金额 付款方式」，只输出整理后的短句，不要解释。若有AA或均摊请算出本人应付金额；若有满减或优惠请按实付金额写。';
-var data = await request('/chat/completions', key, controller, {
+var ctrl = controller || (typeof AbortController !== 'undefined' ? new AbortController() : {signal: undefined});
+var data = await request('/chat/completions', key, ctrl, {
 model:model, stream:false, thinking:{type:'disabled'}, max_tokens:300,
 messages:[{role:'system', content:prompt},{role:'user', content:JSON.stringify({今天:today(), 原文:text})}]
 });
@@ -8706,9 +9199,51 @@ var out = message && typeof message.content === 'string' ? message.content.trim(
 if (!out) throw new Error('未能整理出有效短句，请调整表述后重试。');
 return out;
 }
+function forecastSig(summaryObj){
+try { return JSON.stringify(summaryObj || {}); } catch(e){ return ''; }
+}
+function getCachedForecast(summaryObj){
+var sig = forecastSig(summaryObj);
+return (sig && forecasts.has(sig)) ? forecasts.get(sig) : '';
+}
+async function forecastCashflow(summaryObj, controller, opts){
+if (typeof privacyOn !== 'undefined' && privacyOn){
+throw new Error('隐私模式下已暂停 AI 现金流预判，请先关闭隐私模式。');
+}
+if (!key) throw new Error('请先在「数据 → AI 设置」填写 DeepSeek API Key。');
+var sig = forecastSig(summaryObj);
+if (!(opts && opts.force) && sig && forecasts.has(sig)){
+return {text: forecasts.get(sig), cached: true};
+}
+var prompt = [
+'你是个人财务现金流顾问。请严格依据用户提供的脱敏现金流数据，给出清晰、克制、可落地的 Markdown 评估报告。',
+'必须包含且仅使用以下三个 ### 小标题分段：',
+'### 现金流评估结论',
+'### 大额与分期判别',
+'### 剩余天数控费建议',
+'分析规则：',
+'1. 重点核查「被过滤异常大额」列表中的备注与分类：若备注像分期、还款、房租等可能复发的项目，明确提醒若下期继续扣款对期末余钱的影响，并建议设为「固定支出 + 分期期数」；若像一次性大额购物/医疗，则确认将其排除在日常基线外是合理的。若无大额异常，简短说明日常消费平稳即可。',
+'2. 结合工作日/周末日均节奏、未来确定待扣、月度预算与结余目标，给出具体可执行的剩余天数控费建议（金额用 **加粗**）。',
+'3. 只依据所给数据，严禁编造未出现的金额、商户或分类；控制在 280 字以内，手机阅读友好。'
+].join('\n');
+var ctrl = controller || (typeof AbortController !== 'undefined' ? new AbortController() : {signal: undefined});
+var data = await request('/chat/completions', key, ctrl, {
+model:model, stream:false, thinking:{type:'disabled'}, max_tokens:700,
+messages:[
+{role:'system', content:prompt},
+{role:'user', content:JSON.stringify(summaryObj)}
+]
+});
+var message = data && data.choices && data.choices[0] && data.choices[0].message;
+var out = message && typeof message.content === 'string' ? message.content.trim() : '';
+if (!out) throw new Error('没有收到现金流预判内容，请重试。');
+if (sig && data.choices[0].finish_reason !== 'length') forecasts.set(sig, out);
+return {text: out, cached: false};
+}
 return {renderButton:renderButton, invalidateIfChanged:invalidateIfChanged,
 hasKey:function(){ return !!key; }, expenseFilter:expenseFilter,
 analyzeExpenses:analyzeExpenses, normalizeSentence:normalizeSentence,
+forecastCashflow:forecastCashflow, getCachedForecast:getCachedForecast,
 clearCache:function(){ resetBill(); return clearAiHistory(); }};
 })();
 ;
@@ -9811,6 +10346,7 @@ weekdaysOnly: !!(v.weekdaysOnly !== undefined ? v.weekdaysOnly : v.weekdays_only
 monthlyDay: Math.max(0, Math.min(31, Math.floor(Number(v.monthlyDay || v.monthly_day || 0)) || 0)),
 cycle: String(v.cycle || '').trim(),
 note: String(v.note || '').trim(),
+endDate: padIso(v.endDate || v.end_date || ''),
 enabled: v.enabled !== false,
 reimbursable: !!v.reimbursable
 };

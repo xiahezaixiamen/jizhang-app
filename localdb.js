@@ -200,6 +200,12 @@
       if (!cfg.enabled || !(cfg.amount > 0)) return;
       var first = Math.max(starts[i], windowStart);
       var stop = Math.min(starts[i + 1], end + 1);
+      var endRaw = clip(cfg.endDate || cfg.end_date, 20);
+      if (endRaw) {
+        var endLim = dayNum(endRaw);
+        if (isFinite(endLim)) stop = Math.min(stop, endLim + 1);
+      }
+      if (first >= stop) return;
       function append(day) {
         var item = build(cfg, numDay(day));
         if (item) out.push(item);
@@ -363,6 +369,7 @@
         v.monthlyDay = +v.monthlyDay || 0;
         v.cycle = v.cycle || '';
         v.note = v.note || '';
+        v.endDate = v.endDate || '';
       });
       var fixed = r[3].sort(function (a, b) {
         if (a.ruleId !== b.ruleId) return a.ruleId < b.ruleId ? -1 : 1;
@@ -680,6 +687,8 @@
     var monthlyDay = Math.floor(Number(d.monthlyDay || d.monthly_day || 0));
     if (!isFinite(monthlyDay) || monthlyDay < 0 || monthlyDay > 31) throw new Error('扣款日应为 1-31');
     var note = clip(d.note, 40);
+    var endRaw = clip(d.endDate !== undefined ? d.endDate : d.end_date, 20);
+    var endDate = endRaw ? checkDate(endRaw) : '';
     var rid = clip(d.ruleId || d.rule_id, 40);
     var isPeriodic = (cycle === 'weekly' || cycle === 'monthly' || cycle === 'quarterly' || cycle === 'yearly') || monthlyDay > 0;
 
@@ -773,6 +782,8 @@
       throw new Error('每月扣款日应为 1-31');
     }
     var note = clip(d.note, 40);
+    var endRaw = clip(d.endDate !== undefined ? d.endDate : d.end_date, 20);
+    var endDate = endRaw ? checkDate(endRaw) : '';
     var rid = clip(d.ruleId || d.rule_id, 40);
     var isPeriodic = (cycle === 'weekly' || cycle === 'monthly' || cycle === 'quarterly' || cycle === 'yearly') || monthlyDay > 0;
 
@@ -804,6 +815,7 @@
         eff = todayStr();
         /* 首次扣款日在未来的规则：改动落在首次版本上，不提前生效 */
         if (firstEff && firstEff > eff) eff = firstEff;
+        if (endDate && firstEff && endDate < firstEff) throw new Error('结束日期不能早于起始日');
         if ((cycle === 'monthly' || cycle === 'quarterly' || cycle === 'yearly') && monthlyDay === 0) {
           monthlyDay = firstMd || +eff.slice(8, 10);
         }
@@ -815,9 +827,11 @@
           monthlyDay = +eff.slice(8, 10);
         }
         rid = !versions.length ? 'default' : newId();
+        if (endDate && endDate < eff) throw new Error('结束日期不能早于起始日');
       } else {
         eff = todayStr();
         rid = newId();
+        if (endDate && endDate < eff) throw new Error('结束日期不能早于起始日');
       }
       for (i = versions.length - 1; i >= 0; i--) {
         if (versions[i].ruleId === rid && versions[i].effectiveFrom === eff) {
@@ -827,7 +841,7 @@
       var row = {
         ruleId: rid, effectiveFrom: eff, amount: amount, accountId: aid,
         category: category, weekdaysOnly: weekdays, monthlyDay: monthlyDay,
-        cycle: cycle, note: note, enabled: enabled, reimbursable: !!d.reimbursable
+        cycle: cycle, note: note, endDate: endDate, enabled: enabled, reimbursable: !!d.reimbursable
       };
       if (same) row.id = same.id;
       return write([{ op: 'put', store: 'fixed', value: row }]).then(function () {
@@ -837,6 +851,7 @@
             x.monthlyDay = +x.monthlyDay || 0;
             x.cycle = x.cycle || '';
             x.note = x.note || '';
+            x.endDate = x.endDate || '';
           });
           v.sort(function (a, b) {
             if (a.ruleId !== b.ruleId) return a.ruleId < b.ruleId ? -1 : 1;
@@ -1101,11 +1116,14 @@
       if (!RULE_CYCLES[cyc]) cyc = '';
       var md = Math.floor(Number(v.monthlyDay || v.monthly_day || 0));
       if (!isFinite(md) || md < 0 || md > 31) md = 0;
+      var endDate = '';
+      var endRaw = clip(v.endDate || v.end_date, 20);
+      if (endRaw) { try { endDate = checkDate(endRaw); } catch (e) { endDate = ''; } }
       cfgOps.push({
         op: 'put', store: 'fixed', value: {
           ruleId: rid, effectiveFrom: eff, amount: amt, accountId: aid, category: cat,
           weekdaysOnly: v.weekdaysOnly === true, monthlyDay: md,
-          cycle: cyc, note: clip(v.note, 40),
+          cycle: cyc, note: clip(v.note, 40), endDate: endDate,
           enabled: v.enabled !== false, reimbursable: !!v.reimbursable
         }
       });
