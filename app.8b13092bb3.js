@@ -4164,6 +4164,9 @@ return c.size;
 CHANGELOG 第一条的 v 必须等于当前版本（release.py 会校验），
 所以「版本号」和「这次改了什么」永远不会对不上；只写用户看得懂的改动。 */
 var CHANGELOG = [
+{v:'183', date:'2026-12-09', items:[
+'快速记一笔可直接勾选「公司报销」，每次打开默认不勾选'
+]},
 {v:'182', date:'2026-12-09', items:[
 '云同步可确认固定支出规则的删除，并保留理财账户归属；重复编号的备份会在导入前提示冲突位置',
 '离线更新现在先校验首页和脚本，升级中断时仍可使用旧版；隐私模式下只改备注可保留原金额',
@@ -7119,7 +7122,7 @@ try {
 var oldV = heroDaily();
 var res = await api('/api/transactions', {method:'POST', body:{
 date: p.date || today(), type:'expense', account_id: p.accountId,
-amount: p.amount, category: p.category, note: p.note || '', reimbursable: false
+amount: p.amount, category: p.category, note: p.note || '', reimbursable: !!p.reimbursable
 }});
 lastAccountId = p.accountId;
 await reload();
@@ -7205,6 +7208,7 @@ return '<button type="button" class="qk-op" data-op="' + op + '">' + op + '</but
 return '<button type="button" aria-pressed="' + (c === cat) + '" class="cat-pill' + (c === cat ? ' on' : '') + '" data-qk-cat="' + esc(c) + '">' +
 catIcon(c) + '<span>' + esc(c) + '</span></button>';
 }).join('') + '</div></div>' +
+'<label class="qk-check"><input type="checkbox" id="qk-reimb">公司报销</label>' +
 '<details class="qk-details"><summary><span>备注、账户与日期</span><span id="qk-details-summary"></span></summary><div class="qk-fields">' +
 '<div class="field"><label for="qk-note">备注 (可选，支持 #标签)</label>' +
 '<input id="qk-note" type="text" maxlength="60" inputmode="text" list="qk-notes" placeholder="如：午饭 #聚餐" value="' + esc(p.note || '') + '">' +
@@ -7225,6 +7229,7 @@ if (raw === '' || !(amt > 0)){ alert('请填写有效金额或算式'); return f
 return await quickRecord({
 amount: amt, category: document.getElementById('qk-cat').value,
 accountId: document.getElementById('qk-acct').value,
+reimbursable: document.getElementById('qk-reimb').checked,
 note: document.getElementById('qk-note').value.trim(),
 date: document.getElementById('qk-date').value || today()
 });
