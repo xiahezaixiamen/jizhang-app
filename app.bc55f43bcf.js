@@ -2729,16 +2729,7 @@ return {日期: t.date, 分类: t.category || '其他', 备注: t.note || '', �
 }
 function renderUpcomingModalHtml(){
 var bounds = ovSpendPeriod();
-var fc = typeof calcCashflowForecast === 'function'
-? calcCashflowForecast(bounds)
-: {
-bounds: bounds, windowDays: 30, leftDays: Math.max(1, daysBetween(today(), bounds.to) + 1),
-futureWorkdays: 0, futureWeekends: 0, dailySum: sumRole('daily'),
-upcoming: typeof calcUpcomingPeriod === 'function' ? calcUpcomingPeriod(bounds) : {fixedTotal:0, dcaTotal:0, total:0, items:[]},
-safeSpendable: 0, safeDaily: 0, workdayRate: 0, weekendRate: 0, spentTodayNormal: 0,
-estDailyTotal: 0, estTotalRemaining: 0, projectedEndBalance: 0, txFence: null,
-autoOutliers: [], manualExcluded: [], forcedIncluded: [], hasHistory: false, topCats: []
-};
+var fc = calcCashflowForecast(bounds);
 var up = fc.upcoming;
 var m = periodStats(periodKey());
 var budgetObj = typeof loadBudgets === 'function' ? loadBudgets() : {total:0};
@@ -2748,28 +2739,56 @@ fixedRules().forEach(function(r){
 var last = r.versions[r.versions.length - 1];
 if (last.endDate) remainingByRule[r.ruleId] = remainingRuleCharges(r, true);
 });
+var title = fc.hasHistory ? '预计流出' : '本期待扣';
+var parts = [];
+if (fc.hasHistory) parts.push(['日常估算', fc.estDailyTotal]);
+if (up.fixedTotal > 0) parts.push(['固定支出', up.fixedTotal]);
+if (up.dcaTotal > 0) parts.push(['定投转出', up.dcaTotal]);
 var html = '<div class="insight-detail cf-modal">' +
-'<div class="note">' + esc(bounds.from) + ' 至 ' + esc(bounds.to) + ' · 剩余 ' + fc.leftDays + ' 天（含今天，后续 ' +
-fc.futureWorkdays + ' 工作日 / ' + fc.futureWeekends + ' 周末）</div>' +
-'<table><thead><tr><th>资金与预测口径</th><th class="num">金额</th></tr></thead><tbody>' +
-'<tr><td>当前日常可用余额</td><td class="num">' + money(fc.dailySum) + '</td></tr>' +
-'<tr><td>确定待扣 · 固定支出 / 订阅</td><td class="num neg">−' + money(up.fixedTotal) + '</td></tr>' +
-'<tr><td>确定待扣 · 定投计划</td><td class="num">−' + money(up.dcaTotal) + '</td></tr>' +
-'<tr><td><b>扣待扣后安全可用</b></td><td class="num' + (fc.safeSpendable < -0.005 ? ' neg' : ' pos') + '"><b>' + money(fc.safeSpendable) + '</b></td></tr>' +
-'<tr><td><b>资金安全日均额度</b></td><td class="num"><b>' + money(Math.max(0, fc.safeDaily)) + ' / 天</b></td></tr>' +
-(fc.hasHistory
-? '<tr><td>预计日常花销 <small class="muted">（近 ' + fc.windowDays + ' 天稳健惯性）</small></td><td class="num neg">−' + money(fc.estDailyTotal) + '</td></tr>' +
-'<tr><td><b>期末预计活期余钱</b></td><td class="num' + (fc.projectedEndBalance < -0.005 ? ' neg' : ' pos') + '"><b>' + money(fc.projectedEndBalance) + '</b></td></tr>'
-: '') +
-(totalBudget > 0
-? '<tr><td>预算口径日均（扣待扣固定）</td><td class="num">' +
-money(Math.max(0, (totalBudget - m.expense - budgetFixedDue(up)) / fc.leftDays)) + ' / 天</td></tr>'
-: '') +
+'<div class="expense-summary"><span class="expense-meta">截至 ' + esc(bounds.to) + ' · 剩余 ' + fc.leftDays + ' 天</span>' +
+(parts.length ? '<strong class="expense-total-val">' + money(fc.estTotalRemaining) + '</strong>' : '<strong>暂无待扣</strong>') +
+'</div>';
+if (parts.length){
+html += '<dl class="cf-parts">' + parts.map(function(part){
+return '<div><dt>' + part[0] + '</dt><dd>' + money(part[1]) + '</dd></div>';
+}).join('') + '</dl>';
+}
+if (!fc.hasHistory) html += '<p class="expense-meta">日常花销暂无可用记录。</p>';
+if (up.items.length){
+var next = up.items[0];
+html += '<details class="cf-fold" id="cf-due"><summary><span>待扣明细 · ' + up.items.length + ' 笔</span>' +
+'<small>下一笔 ' + esc(next.date.slice(5)) + ' · ' + esc(next.label) + ' · ' + money(next.amount) + '</small></summary>';
+html += '<div class="day-lines">' + up.items.map(function(it){
+var isDca = it.kind === AUTO_KIND.DCA;
+var fromAcc = accountById(it.accountId), toAcc = it.toAccountId ? accountById(it.toAccountId) : null;
+var remN = isDca ? null : remainingByRule[it.ruleId];
+var sub = it.date.slice(5) + ' ' + (typeof ledWeekday === 'function' ? ledWeekday(it.date) : '') +
+(isDca
+? ' · ' + (fromAcc ? fromAcc.name : '?') + ' → ' + (toAcc ? toAcc.name : '?')
+: ' · ' + (fromAcc ? fromAcc.name : '?')) +
+(remN != null ? ' · 分期剩 ' + remN + ' 期' : '');
+return '<div class="list-item"><span class="grow"><span>' +
+(!isDca && typeof catIcon === 'function' ? catIcon(it.category) + ' ' : '') +
+esc(it.label) + ' <small class="muted">' + esc(sub) + '</small></span>' +
+'<span class="tag ' + (isDca ? 'tag-off' : 'tag-wait') + '">' + (isDca ? '定投' : '待扣') + '</span></span>' +
+'<span class="amt ' + (isDca ? 'muted' : 'neg') + '">' + (isDca ? '' : '−') + num(it.amount) + '</span></div>';
+}).join('') + '</div>';
+html += '</details>';
+}
+html += '<details class="cf-fold" id="cf-method"><summary>预测依据与 AI 分析</summary>' +
+'<table><tbody>' +
+'<tr><td>当前日常账户余额</td><td class="num">' + money(fc.dailySum) + '</td></tr>' +
+'<tr><td>预留待扣后可用</td><td class="num">' + money(fc.safeSpendable) + '</td></tr>' +
+'<tr><td>资金安全日均额度</td><td class="num">' + money(Math.max(0, fc.safeDaily)) + ' / 天</td></tr>' +
+(totalBudget > 0 ? '<tr><td>按预算日均可花</td><td class="num">' +
+money(Math.max(0, (totalBudget - m.expense - budgetFixedDue(up)) / fc.leftDays)) + ' / 天</td></tr>' : '') +
+(fc.hasHistory ? '<tr><td>预计期末日常账户余额</td><td class="num">' + money(fc.projectedEndBalance) + '</td></tr>' : '') +
 '</tbody></table>';
 if (fc.hasHistory){
 html += '<div class="cf-rate-chips">' +
-'<span class="cf-chip">工作日基线 <b>' + money(fc.workdayRate) + '/天</b></span>' +
-'<span class="cf-chip">周末基线 <b>' + money(fc.weekendRate) + '/天</b></span>' +
+'<span class="expense-meta">参考近 ' + fc.windowDays + ' 天</span>' +
+'<span class="cf-chip">工作日 <b>' + money(fc.workdayRate) + '/天</b></span>' +
+'<span class="cf-chip">周末 <b>' + money(fc.weekendRate) + '/天</b></span>' +
 '<span class="cf-chip">今日已花 <b>' + money(fc.spentTodayNormal) + '</b></span>' +
 '</div>';
 }
@@ -2797,44 +2816,24 @@ esc(t.note || t.category || '大额支出') + ' <small class="muted">' + esc(t.d
 '<button type="button" class="btn btn-sm cf-tog-btn" data-cf-act="' + btnAct + '" data-tx-id="' + esc(t.id) + '">' + btnTxt + '</button></div>';
 }).join('') + '</div></div>';
 }
-html += '<div class="note">未来确定待扣明细（' + up.items.length + ' 笔）</div>';
-if (up.items.length){
-html += '<div class="day-lines">' + up.items.map(function(it){
-var isDca = it.kind === AUTO_KIND.DCA;
-var fromAcc = accountById(it.accountId), toAcc = it.toAccountId ? accountById(it.toAccountId) : null;
-var remN = isDca ? null : remainingByRule[it.ruleId];
-var sub = it.date.slice(5) + ' ' + (typeof ledWeekday === 'function' ? ledWeekday(it.date) : '') +
-(isDca
-? ' · ' + (fromAcc ? fromAcc.name : '?') + ' → ' + (toAcc ? toAcc.name : '?')
-: ' · ' + (fromAcc ? fromAcc.name : '?')) +
-(remN != null ? ' · 分期剩 ' + remN + ' 期' : '');
-return '<div class="list-item"><span class="grow"><span>' +
-(!isDca && typeof catIcon === 'function' ? catIcon(it.category) + ' ' : '') +
-esc(it.label) + ' <small class="muted">' + esc(sub) + '</small></span>' +
-'<span class="tag ' + (isDca ? 'tag-off' : 'tag-wait') + '">' + (isDca ? '定投' : '待扣') + '</span></span>' +
-'<span class="amt ' + (isDca ? 'muted' : 'neg') + '">' + (isDca ? '' : '−') + num(it.amount) + '</span></div>';
-}).join('') + '</div>';
-} else {
-html += emptyBox('本期剩余日期内暂无预扣的固定支出或定投计划');
-}
 /* DeepSeek AI 现金流预判区（按需触发） */
 var hasAiKey = typeof deepseekBill !== 'undefined' && deepseekBill && deepseekBill.hasKey && deepseekBill.hasKey();
 var aiPayload = buildCfAiPayload(fc, m, totalBudget);
 var cachedText = (hasAiKey && deepseekBill.getCachedForecast) ? deepseekBill.getCachedForecast(aiPayload) : '';
 html += '<div class="cf-ai-box" id="cf-ai-box">' +
 '<div class="cf-ai-head">' +
-'<div><b>AI 现金流预判</b><span class="muted small">结合备注判别分期/偶发大额并给出控费建议</span></div>' +
+'<div><b>AI 现金流预判</b><span class="muted small">分析时会向 DeepSeek 发送现金流汇总、部分待扣名称和大额备注</span></div>' +
 (hasAiKey
 ? '<button type="button" class="btn btn-sm btn-primary" id="cf-ai-run-btn" data-cf-act="cf-ai-run">' + (cachedText ? '重新评估' : 'AI 预判') + '</button>'
 : '<button type="button" class="btn btn-sm" data-cf-act="cf-ai-go-cfg">去配置 Key</button>') +
 '</div>' +
 '<div id="cf-ai-out" class="cf-ai-md">' +
 (cachedText ? renderCfMarkdown(cachedText)
-: (!hasAiKey ? '<p class="muted small" style="margin:0">在「数据 → AI 设置」填入 DeepSeek API Key 后即可一键启用（仅发送脱敏汇总，不传账户名）。</p>' : '')) +
+: (!hasAiKey ? '<p class="muted small" style="margin:0">可在「数据 → AI 设置」添加 DeepSeek API Key。</p>' : '')) +
 '</div>' +
 '</div>';
-html += '</div>';
-return {html: html, payload: aiPayload};
+html += '</details></div>';
+return {title:title, html:html, payload:aiPayload};
 }
 function bindUpcomingModalEvents(aiPayload){
 var body = document.getElementById('modal-body');
@@ -2875,8 +2874,17 @@ runCashflowAi(aiPayload, !!btn.dataset.hasResult || btn.textContent === '重新�
 function refreshUpcomingModal(){
 var body = document.getElementById('modal-body');
 if (!body) return;
+var expanded = Array.from(body.querySelectorAll('details[open]'), function(el){ return el.id; });
+var scroll = body.scrollTop, focusId = document.activeElement && document.activeElement.dataset.txId;
 var res = renderUpcomingModalHtml();
+document.getElementById('modal-title').textContent = res.title;
 body.innerHTML = res.html;
+expanded.forEach(function(id){ var section = document.getElementById(id); if (section) section.open = true; });
+if (focusId){
+var control = Array.from(body.querySelectorAll('[data-tx-id]')).find(function(el){ return el.dataset.txId === focusId; });
+(control || body.querySelector('#cf-method summary')).focus({preventScroll:true});
+}
+body.scrollTop = scroll;
 bindUpcomingModalEvents(res.payload);
 }
 async function runCashflowAi(payload, force){
@@ -2907,9 +2915,12 @@ if (_cfAiCtrl === ctrl) _cfAiCtrl = null;
 function openUpcomingModal(){
 if (privacyOn) return;
 var res = renderUpcomingModalHtml();
-openModal('未来待扣与现金流预测', res.html, function(){ return true; }, '关闭', true);
+openModal(res.title, res.html, function(){ return true; }, '关闭', true);
 modalReturn = function(){
 if (_cfAiCtrl){ try { _cfAiCtrl.abort(); } catch(e){} _cfAiCtrl = null; }
+var trigger = document.querySelector('#ov-safe-bar [data-act="ov-upcoming"]');
+modalFocus = null;
+if (trigger) trigger.focus({preventScroll:true});
 };
 bindUpcomingModalEvents(res.payload);
 }
@@ -4179,6 +4190,9 @@ return c.size;
 CHANGELOG 第一条的 v 必须等于当前版本（release.py 会校验），
 所以「版本号」和「这次改了什么」永远不会对不上；只写用户看得懂的改动。 */
 var CHANGELOG = [
+{v:'185', date:'2026-12-09', items:[
+'总览的预计流出先展示剩余总额、金额组成和下一笔待扣，扣款清单与预测依据可按需展开'
+]},
 {v:'184', date:'2026-12-09', items:[
 '删除定投后再合并两台设备的账本，同一笔历史扣款只保留一次',
 '固定支出和定投按各版本的生效日预估；预算可剔除待报销固定支出，现金流仍计入实际待付款',
