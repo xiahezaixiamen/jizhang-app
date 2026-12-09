@@ -729,7 +729,7 @@
         if ((cycle === 'monthly' || cycle === 'quarterly' || cycle === 'yearly') && monthlyDay === 0) {
           monthlyDay = +eff.slice(8, 10);
         }
-        rid = !versions.length ? 'dca' : newId();
+        rid = newId();
       } else {
         eff = todayStr();
         rid = newId();
@@ -870,9 +870,9 @@
     var rid = hasRule ? clip(ruleId, 40) : '';
     return Promise.all([
       readAll('accounts'), readAll('dca'), readAll('skips')
-    ]).then(function (r) {
+    ]).then(async function (r) {
       var accounts = r[0], dca = r[1], skips = r[2];
-      var targetRids = {};
+      var targetRids = Object.create(null);
       var ops = [];
       if (hasRule) {
         dca.forEach(function (v) {
@@ -887,13 +887,21 @@
       var virtualTxs = buildAuto(dca, [], accounts, todayStr(), skips).filter(function (t) {
         return t.autoKind === 'dca' && !!targetRids[t.ruleId || 'dca'];
       });
+      // A plan/date pair identifies the same historical instalment on every device.
+      var prefixes = new Map();
+      await Promise.all(Object.keys(targetRids).map(async function(id){
+        var hash = await window.crypto.subtle.digest('SHA-256', new TextEncoder().encode(id));
+        var hex = Array.from(new Uint8Array(hash).slice(0, 13), function(b){ return b.toString(16).padStart(2, '0'); }).join('');
+        prefixes.set(id, 'dca-' + hex);
+      }));
       var nowIso = new Date().toISOString();
       virtualTxs.forEach(function (t) {
         ops.push({
           op: 'put',
           store: 'transactions',
           value: {
-            id: newId(),
+            id: prefixes.get(t.ruleId) + t.date,
+            sourceDcaRule: t.ruleId,
             date: t.date,
             type: 'transfer',
             accountId: t.accountId,
@@ -907,12 +915,11 @@
           }
         });
       });
-      if (!hasRule) targetRids.dca = 1;
       skips.forEach(function (s) {
-        if (targetRids[s.ruleId || 'default']) ops.push({ op: 'del', store: 'skips', key: s.k });
+        if (targetRids[s.ruleId || 'default'] || (!hasRule && s.ruleId === 'dca')) ops.push({ op: 'del', store: 'skips', key: s.k });
       });
       return write(ops).then(function () {
-        return { ok: true, preserved: virtualTxs.length };
+        return { ok: true, preserved: virtualTxs.length, deletedRuleIds: Object.keys(targetRids) };
       });
     });
   }
@@ -1084,6 +1091,9 @@
           _seq: ++order, created_at: new Date().toISOString()
         }
       });
+      if (t.type === 'transfer' && t.sourceDcaRule && /^dca-[0-9a-f]{26}\d{4}-\d\d-\d\d$/.test(t.id)){
+        txOps[txOps.length - 1].value.sourceDcaRule = clip(t.sourceDcaRule, 40);
+      }
       if (legacyExpense) txOps[txOps.length - 1].value.legacyUnassigned = true;
     });
 
