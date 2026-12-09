@@ -1166,7 +1166,7 @@ var mask = document.getElementById('modal-mask');
 if (!mask || !mask.querySelector || !mask.addEventListener) return;
 var dlg = mask.querySelector('.modal');
 if (!dlg) return;
-var tracking = false, dragging = false;
+var tracking = false, dragging = false, moveBound = false;
 var startX = 0, startY = 0, lastY = 0, prevY = 0, lastT = 0, prevT = 0, dlgH = 360;
 var snapTimer = 0;
 function isMobileDrawer(){
@@ -1178,11 +1178,23 @@ dlg.style.transition = '';
 mask.style.opacity = '';
 mask.style.transition = '';
 }
+function bindMove(){
+if (moveBound) return;
+moveBound = true;
+dlg.addEventListener('touchmove', onTouchMove, {passive: false});
+}
+function unbindMove(){
+if (!moveBound) return;
+moveBound = false;
+dlg.removeEventListener('touchmove', onTouchMove, {passive: false});
+}
 dlg.addEventListener('touchstart', function(e){
 if (!isMobileDrawer() || !mask.classList.contains('show')) return;
 if (!e.touches || e.touches.length !== 1) return;
 var tag = e.target && e.target.tagName;
 if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+/* 横向滚动条（如快速记账分类条、标签选择区）直接放行原生手势，不进入抽屉下拉追踪 */
+if (e.target && e.target.closest && e.target.closest('#qk-cat-grid, .fx-scroll, .dca-scroll, .tag-picker')) return;
 var rows = dlg.querySelector('.rows');
 var inRows = rows && rows.contains(e.target);
 if (inRows && rows.scrollTop > 2) return;
@@ -1193,14 +1205,16 @@ startX = e.touches[0].clientX;
 startY = lastY = prevY = e.touches[0].clientY;
 lastT = prevT = Date.now();
 dlgH = Math.max(240, dlg.offsetHeight || 360);
+bindMove();
 }, {passive: true});
-dlg.addEventListener('touchmove', function(e){
+function onTouchMove(e){
 if (!tracking || !e.touches || e.touches.length !== 1) return;
 var cx = e.touches[0].clientX, cy = e.touches[0].clientY;
 var dx = cx - startX, dy = cy - startY;
 if (!dragging){
 if (dy < -6 || Math.abs(dx) > Math.abs(dy) * 1.15){
 tracking = false;
+unbindMove();
 return;
 }
 if (dy > 8){
@@ -1217,8 +1231,9 @@ lastY = cy; lastT = Date.now();
 dlg.style.transform = 'translateY(' + offset + 'px)';
 mask.style.opacity = String(Math.max(0.2, 1 - offset / (dlgH * 1.15)));
 if (e.cancelable) e.preventDefault();
-}, {passive: false});
+}
 function finishDrag(){
+unbindMove();
 if (!tracking) return;
 var wasDragging = dragging;
 tracking = false;
@@ -3237,6 +3252,17 @@ r.classList.remove('is-swiped');
 setOffset(r, 0);
 if (openRow === r) openRow = null;
 }
+var moveBound = false;
+function bindMove(){
+if (moveBound) return;
+moveBound = true;
+document.addEventListener('touchmove', onTouchMove, {passive: false});
+}
+function unbindMove(){
+if (!moveBound) return;
+moveBound = false;
+document.removeEventListener('touchmove', onTouchMove, {passive: false});
+}
 document.addEventListener('touchstart', function(e){
 if (!isMobile() || !e.touches || e.touches.length !== 1) return;
 var target = e.target;
@@ -3251,18 +3277,20 @@ startX = e.touches[0].clientX;
 startY = e.touches[0].clientY;
 baseOffset = row.classList.contains('is-swiped') ? SWIPE_W : 0;
 curOffset = baseOffset;
+bindMove();
 }, {passive: true});
-document.addEventListener('touchmove', function(e){
+function onTouchMove(e){
 if (!tracking || !row || !e.touches || e.touches.length !== 1) return;
 var dx = e.touches[0].clientX - startX;
 var dy = e.touches[0].clientY - startY;
 if (!swiping){
 if (Math.abs(dy) > 10 && Math.abs(dy) >= Math.abs(dx)){
 tracking = false;
+unbindMove();
 return;
 }
 if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.35){
-if (baseOffset === 0 && dx > 0){ tracking = false; return; }
+if (baseOffset === 0 && dx > 0){ tracking = false; unbindMove(); return; }
 swiping = true;
 ensureDelBtn(row);
 row.classList.add('is-swiping');
@@ -3276,8 +3304,9 @@ if (raw > SWIPE_W) raw = SWIPE_W + (raw - SWIPE_W) * 0.22;
 curOffset = Math.round(raw);
 setOffset(row, curOffset);
 if (e.cancelable) e.preventDefault();
-}, {passive: false});
+}
 function finishSwipe(){
+unbindMove();
 if (!tracking || !row) return;
 var wasSwiping = swiping;
 var r = row;
@@ -3719,6 +3748,10 @@ return c.size;
 CHANGELOG 第一条的 v 必须等于当前版本（release.py 会校验），
 所以「版本号」和「这次改了什么」永远不会对不上；只写用户看得懂的改动。 */
 var CHANGELOG = [
+{v:'178', date:'2026-12-09', items:[
+'优化手机端「快速记账」分类横向滑动流畅度：恢复浏览器原生 GPU 合成滚动与惯性回弹，消除拖动卡顿与按压抖动',
+'优化手机端全局与弹窗触控监听：按需绑定非被动 touchmove，并关闭移动端弹窗遮罩全屏毛玻璃，页面滚动与弹窗滑动更跟手'
+]},
 {v:'177', date:'2026-12-09', items:[
 '固定支出升级为订阅与周期管理：支持填写名称备注，新增每周、每季、每年扣款周期并展示下次扣款日',
 '定投升级为多条并行计划：支持添加多条不同标的、不同周期（每日/工作日/每周/每月等）的定投规则，删除计划自动保留已发生的历史定投流水',
@@ -6572,8 +6605,8 @@ return EX_CATS.slice().sort(function(a, b){ return (counts.get(b) || 0) - (count
 function bindQuickCategoryStrip(grid){
 var drag = null, swiped = false;
 if (window.PointerEvent){
-grid.classList.add('can-drag');
 grid.addEventListener('pointerdown', function(e){
+if (e.pointerType !== 'mouse'){ swiped = false; return; }
 if (!e.isPrimary || e.button !== 0 || grid.scrollWidth <= grid.clientWidth) return;
 swiped = false;
 drag = {id:e.pointerId, x:e.clientX, y:e.clientY, left:grid.scrollLeft};
@@ -6594,7 +6627,8 @@ grid.addEventListener('pointerup', finish);
 grid.addEventListener('pointercancel', finish);
 }
 grid.addEventListener('click', function(e){
-if (swiped && e.detail !== 0) return;
+if (swiped && e.detail !== 0){ swiped = false; return; }
+swiped = false;
 var b = e.target.closest('[data-qk-cat]');
 if (b) setSelectIf(document.getElementById('qk-cat'), b.getAttribute('data-qk-cat'));
 });
@@ -7319,39 +7353,6 @@ applyNoteHint('tx-note', 'tx-cat', 'tx-amount', 'tx-acct');
 updateTxHint();
 });
 }
-})();
-(function(){
-var mask = document.getElementById('modal-mask');
-if (!mask || !mask.addEventListener) return;
-var box = null, y0 = 0, dy = 0, drag = false;
-function isMobile(){
-try { return !!(window.matchMedia && window.matchMedia('(max-width:640px)').matches); }
-catch(e){ return false; }
-}
-mask.addEventListener('touchstart', function(e){
-if (!isMobile() || !e.target || !e.target.closest) return;
-var m = e.target.closest('.modal');
-if (!m) return;
-var t = e.touches && e.touches[0];
-if (!t || t.clientY - m.getBoundingClientRect().top > 64) return;
-box = m; y0 = t.clientY; dy = 0; drag = true;
-m.style.transition = 'none';
-}, {passive: true});
-mask.addEventListener('touchmove', function(e){
-if (!drag) return;
-dy = Math.max(0, e.touches[0].clientY - y0);
-box.style.transform = 'translateY(' + dy + 'px)';
-}, {passive: true});
-function end(){
-if (!drag) return;
-drag = false;
-var m = box;
-m.style.transition = '';
-m.style.transform = '';
-if (dy > 90) closeModal();
-}
-mask.addEventListener('touchend', end);
-mask.addEventListener('touchcancel', end);
 })();
 applyTheme(resolveTheme(), false);
 requestPersist();
