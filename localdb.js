@@ -593,10 +593,43 @@
     });
   }
 
+  var lastDeletedTx = null;
   function deleteTransaction(tid) {
-    return readAll('transactions').then(function (rows) {
-      if (!rows.some(function (t) { return t.id === tid; })) throw new Error('记录不存在');
-      return write([{ op: 'del', store: 'transactions', key: tid }]).then(function () { return { ok: true }; });
+    return ready().then(function () {
+      return new Promise(function(resolve, reject){
+        var tx = db.transaction('transactions', 'readwrite'), store = tx.objectStore('transactions');
+        var get = store.get(tid);
+        get.onsuccess = function(){ if (get.result) store.delete(tid); };
+        tx.onabort = function(){ reject(tx.error || new Error('删除失败')); };
+        tx.oncomplete = function(){
+          if (!get.result){ reject(new Error('记录不存在')); return; }
+          lastDeletedTx = get.result;
+          resolve({ok:true});
+        };
+      });
+    });
+  }
+
+  function restoreDeletedTx(id) {
+    var row = lastDeletedTx;
+    if (!row || row.id !== id) throw new Error('没有可撤销的这笔流水');
+    return ready().then(function(){
+      return new Promise(function(resolve, reject){
+        var tx = db.transaction(['accounts','transactions'], 'readwrite'), failure;
+        var accounts = tx.objectStore('accounts').getAllKeys();
+        accounts.onsuccess = function(){
+          var ids = new Set(accounts.result);
+          if ((row.accountId && !ids.has(row.accountId)) || (row.toAccountId && !ids.has(row.toAccountId))){
+            failure = new Error('关联账户已删除，无法还原流水'); tx.abort(); return;
+          }
+          tx.objectStore('transactions').add(row);
+        };
+        tx.onabort = function(){ reject(failure || tx.error || new Error('还原失败')); };
+        tx.oncomplete = function(){
+          if (row === lastDeletedTx) lastDeletedTx = null;
+          resolve({id:id});
+        };
+      });
     });
   }
 
@@ -983,18 +1016,25 @@
     return Math.round(n * 100) / 100;
   }
 
+  function importMoney(raw, label, index) {
+    var amount = (typeof raw === 'number' || (typeof raw === 'string' && raw.trim())) ? safeMoney(raw) : NaN;
+    if (!isFinite(amount)) invalidRow(label, index, '金额无效');
+    return amount;
+  }
+
   function convertLegacyBackup(d) {
     var latest = new Map(), net = new Map();
-    (d.snapshots || []).forEach(function (s) {
-      var id = s.accountId || s.account_id, date = checkDate(s.date), amount = safeMoney(s.value);
-      if (!isFinite(amount)) throw new Error('旧快照余额无效');
+    var accountIds = new Set(d.accounts.map(function(a){ return a && a.id; }));
+    (d.snapshots || []).forEach(function (s, i) {
+      if (!s || !accountIds.has(s.accountId || s.account_id)) invalidRow('旧快照', i, '账户不存在');
+      var id = s.accountId || s.account_id, date = importDate(s.date, '旧快照', i), amount = importMoney(s.value, '旧快照', i);
       if (!latest.has(id) || latest.get(id).initial_date <= date) {
         latest.set(id, {initial_balance: amount, initial_date: date});
       }
     });
-    (d.flows || []).forEach(function (flow) {
-      var id = flow.accountId || flow.account_id, amount = safeMoney(flow.amount);
-      if (!isFinite(amount)) throw new Error('旧资金流水金额无效');
+    (d.flows || []).forEach(function (flow, i) {
+      if (!flow || !accountIds.has(flow.accountId || flow.account_id)) invalidRow('旧资金流水', i, '账户不存在');
+      var id = flow.accountId || flow.account_id, amount = importMoney(flow.amount, '旧资金流水', i);
       net.set(id, (net.get(id) || 0) + (flow.dir && flow.dir !== 'in' ? -amount : amount));
     });
     return Object.assign({}, d, {
@@ -1003,7 +1043,8 @@
         if (!opening && net.has(a.id)) opening = {initial_balance: net.get(a.id), initial_date: todayStr()};
         return Object.assign({}, a, opening);
       }),
-      transactions: (d.expenses || []).map(function (e) {
+      transactions: (d.expenses || []).map(function (e, i) {
+        if (!e || typeof e !== 'object') invalidRow('历史支出', i, '格式无效');
         return {id: e.id, type: 'expense', accountId: '', date: e.date, amount: e.amount,
           category: e.category || '其他', note: e.note, legacyUnassigned: true};
       })
@@ -1012,7 +1053,14 @@
 
   /* 导入：与 replace_all 同语义——整体替换，不是合并。
    * 清空与写入放在同一个事务里：中途任何一步失败，整个事务回滚，原数据原样保留。 */
-  function replaceAll(d) {
+  function invalidRow(label, index, field) {
+    throw new Error(label + '第 ' + (index + 1) + ' 条：' + field);
+  }
+  function importDate(raw, label, index) {
+    try { return checkDate(raw); } catch (e) { invalidRow(label, index, '日期无效'); }
+  }
+
+  function prepareBackup(d) {
     var collections = ['transactions', 'snapshots', 'flows', 'expenses', 'dca', 'fixed', 'skips'];
     if (!d || !Array.isArray(d.accounts) ||
         !['transactions', 'snapshots', 'flows', 'expenses'].some(function (k) { return k in d; }) ||
@@ -1036,19 +1084,18 @@
     var accOps = [];
     var order = 0;
 
-    accounts.forEach(function (a) {
-      if (!a || typeof a !== 'object') return;
+    accounts.forEach(function (a, i) {
+      if (!a || typeof a !== 'object') invalidRow('账户', i, '格式无效');
       var oldId = clip(a.id, 40);
       var aid = oldId || newId();
       if (ids[aid]) aid = newId();
       var typ = normalizeType(a.type);
-      if (!ACCOUNT_TYPES[typ]) typ = 'other';
+      if (typ && !Object.hasOwn(ACCOUNT_TYPES, typ)) invalidRow('账户', i, '类型无效');
+      if (!typ) typ = 'other';
       ids[aid] = typ;
       if (typ === WEALTH_TYPE) parents.set(aid, clip(a.parentAccountId || a.parent_account_id, 40));
-      var bal = safeMoney(a.initial_balance);
-      if (bal !== bal) bal = 0;
-      var idate = '';
-      try { idate = a.initial_date ? checkDate(a.initial_date) : ''; } catch (e) { idate = ''; }
+      var bal = a.initial_balance == null ? 0 : importMoney(a.initial_balance, '账户', i);
+      var idate = a.initial_date ? importDate(a.initial_date, '账户', i) : '';
       accOps.push({
         op: 'put', store: 'accounts', value: {
           id: aid, name: clip(a.name, 50) || '未命名账户', type: typ,
@@ -1065,23 +1112,20 @@
     });
 
     var txOps = [];
-    txs.forEach(function (t) {
-      if (!t || typeof t !== 'object' || !TX_TYPES[t.type]) return;
+    txs.forEach(function (t, i) {
+      if (!t || typeof t !== 'object' || !Object.hasOwn(TX_TYPES, t.type)) invalidRow('流水', i, '记录类型无效');
       var aid = t.accountId || t.account_id || '';
       var toAid = t.toAccountId || t.to_account_id || '';
       var legacyExpense = t.type === 'expense' && !aid && t.legacyUnassigned === true;
-      if (!ids[aid] && !legacyExpense) return;
+      if (!ids[aid] && !legacyExpense) invalidRow('流水', i, '账户不存在');
       if (t.type === 'transfer') {
-        if (!toAid || !ids[toAid] || toAid === aid) return;
+        if (!toAid || !ids[toAid] || toAid === aid) invalidRow('流水', i, '转入账户无效');
       } else {
         toAid = '';
       }
-      var amt = safeMoney(t.amount);
-      if (amt !== amt) return;
-      var date;
-      try { date = checkDate(t.date); } catch (e) { return; }
-      if (t.type === 'adjust') { if (Math.abs(amt) < 0.005) return; }
-      else if (amt <= 0) return;
+      var amt = importMoney(t.amount, '流水', i);
+      if (t.type === 'adjust' ? amt === 0 : amt <= 0) invalidRow('流水', i, '金额无效');
+      var date = importDate(t.date, '流水', i);
       txOps.push({
         op: 'put', store: 'transactions', value: {
           id: clip(t.id, 40) || newId(), date: date, type: t.type, accountId: aid,
@@ -1099,19 +1143,18 @@
 
     /* 配置版本一并恢复：换手机搬家时定投/固定支出不该丢 */
     var cfgOps = [];
-    (Array.isArray(d.dca) ? d.dca : []).forEach(function (v) {
-      if (!v || typeof v !== 'object') return;
+    (Array.isArray(d.dca) ? d.dca : []).forEach(function (v, i) {
+      if (!v || typeof v !== 'object') invalidRow('定投', i, '规则格式无效');
       var f = v.fromId || v.from_id, t = v.toId || v.to_id;
-      if (!ids[f] || !ids[t] || f === t) return;
-      var amt = safeMoney(v.amount);
-      if (!isFinite(amt) || amt < 0) return;
-      var eff;
-      try { eff = checkDate(v.effectiveFrom || v.effective_from); } catch (e) { return; }
+      if (!ids[f] || !ids[t] || f === t) invalidRow('定投', i, '转账账户无效');
+      var amt = importMoney(v.amount, '定投', i);
+      if (amt < 0) invalidRow('定投', i, '金额无效');
+      var eff = importDate(v.effectiveFrom || v.effective_from, '定投', i);
       var rid = clip(v.ruleId || v.rule_id, 40) || 'dca';
       var cyc = clip(v.cycle, 16);
-      if (!RULE_CYCLES[cyc]) cyc = '';
+      if (cyc && !Object.hasOwn(RULE_CYCLES, cyc)) invalidRow('定投', i, '周期无效');
       var md = Math.floor(Number(v.monthlyDay || v.monthly_day || 0));
-      if (!isFinite(md) || md < 0 || md > 31) md = 0;
+      if (!isFinite(md) || md < 0 || md > 31) invalidRow('定投', i, '扣款日无效');
       cfgOps.push({
         op: 'put', store: 'dca', value: {
           ruleId: rid, effectiveFrom: eff, amount: amt, fromId: f, toId: t,
@@ -1120,25 +1163,24 @@
         }
       });
     });
-    (Array.isArray(d.fixed) ? d.fixed : []).forEach(function (v) {
-      if (!v || typeof v !== 'object') return;
+    (Array.isArray(d.fixed) ? d.fixed : []).forEach(function (v, i) {
+      if (!v || typeof v !== 'object') invalidRow('固定支出', i, '规则格式无效');
       var aid = v.accountId || v.account_id;
-      if (!ids[aid]) return;
-      var amt = safeMoney(v.amount);
-      if (!isFinite(amt) || amt < 0) return;
-      var eff;
-      try { eff = checkDate(v.effectiveFrom || v.effective_from); } catch (e) { return; }
+      if (!ids[aid]) invalidRow('固定支出', i, '扣款账户不存在');
+      var amt = importMoney(v.amount, '固定支出', i);
+      if (amt < 0) invalidRow('固定支出', i, '金额无效');
+      var eff = importDate(v.effectiveFrom || v.effective_from, '固定支出', i);
       var cat = clip(v.category, 20) || '其他';
       if (!FIXED_CATS[cat]) cat = '其他';
       /* 旧备份没有 ruleId / monthlyDay，整条版本链归入默认的每日规则 */
       var rid = clip(v.ruleId || v.rule_id, 40) || 'default';
       var cyc = clip(v.cycle, 16);
-      if (!RULE_CYCLES[cyc]) cyc = '';
+      if (cyc && !Object.hasOwn(RULE_CYCLES, cyc)) invalidRow('固定支出', i, '周期无效');
       var md = Math.floor(Number(v.monthlyDay || v.monthly_day || 0));
-      if (!isFinite(md) || md < 0 || md > 31) md = 0;
+      if (!isFinite(md) || md < 0 || md > 31) invalidRow('固定支出', i, '扣款日无效');
       var endDate = '';
       var endRaw = clip(v.endDate || v.end_date, 20);
-      if (endRaw) { try { endDate = checkDate(endRaw); } catch (e) { endDate = ''; } }
+      if (endRaw) endDate = importDate(endRaw, '固定支出', i);
       cfgOps.push({
         op: 'put', store: 'fixed', value: {
           ruleId: rid, effectiveFrom: eff, amount: amt, accountId: aid, category: cat,
@@ -1151,22 +1193,35 @@
 
     /* 已删除的自动支出也随备份一起搬家，否则换设备后删掉的那几笔会「复活」 */
     var skipOps = [];
-    (Array.isArray(d.skips) ? d.skips : []).forEach(function (s) {
-      if (!s || typeof s !== 'object') return;
+    (Array.isArray(d.skips) ? d.skips : []).forEach(function (s, i) {
+      if (!s || typeof s !== 'object') invalidRow('跳过记录', i, '格式无效');
       var rid = clip(s.ruleId || s.rule_id, 40) || 'default';
-      var ds;
-      try { ds = checkDate(s.date); } catch (e) { return; }
+      var ds = importDate(s.date, '跳过记录', i);
       skipOps.push({
         op: 'put', store: 'skips', value: { k: rid + '|' + ds, ruleId: rid, date: ds }
       });
     });
 
+    return {ops:accOps.concat(txOps, cfgOps, skipOps), accounts:accOps.length, transactions:txOps.length, order:order};
+  }
+
+  // 在合账比较及外键清理前使用与写库相同的解析器。补齐缺失编号，避免旧备份在比较时丢行。
+  window.prepareLedgerBackup = function(data){
+    var parsed = prepareBackup(data);
+    if (!data.transactions) return data;
+    var normalized = Object.assign({}, data, {accounts:[], transactions:[], dca:[], fixed:[], skips:[]});
+    parsed.ops.forEach(function(op){ normalized[op.store].push(op.value); });
+    return normalized;
+  };
+
+  function replaceAll(d) {
+    var parsed = prepareBackup(d);
     var clears = STORES.filter(function (n) { return n !== 'meta'; }).map(function (n) {
       return { op: 'clear', store: n };
     });
-    return write(clears.concat(accOps, txOps, cfgOps, skipOps)).then(function () {
-      seq = order;
-      return { accounts: accOps.length, transactions: txOps.length };
+    return write(clears.concat(parsed.ops)).then(function () {
+      seq = parsed.order;
+      return { accounts: parsed.accounts, transactions: parsed.transactions };
     });
   }
 
@@ -1183,6 +1238,7 @@
 
     if (method === 'POST' && path.split('?')[0] === '/api/accounts') return addAccount(body);
     if (method === 'POST' && path.split('?')[0] === '/api/transactions') return addTransaction(body);
+    if (method === 'POST' && path === '/api/transactions/restore') return restoreDeletedTx(body.id);
     if (method === 'POST' && path.split('?')[0] === '/api/transactions/batch') return addExpenseBatch(body);
     if (method === 'POST' && path.split('?')[0] === '/api/revalue') return revalue(body);
     if (method === 'POST' && path.split('?')[0] === '/api/import') return replaceAll(body);
@@ -1223,7 +1279,13 @@
   }
 
   window.localApi = function (path, opts) {
-    return Promise.resolve().then(function () { return route(path, opts); });
+    return Promise.resolve().then(function () { return route(path, opts); }).then(function(result){
+      if (opts && String(opts.method || 'GET').toUpperCase() !== 'GET'){
+        if (path === '/api/import' || path === '/api/clear') lastDeletedTx = null;
+        try { window.localStorage.setItem('jz_ledger_revision', newId()); } catch(e){}
+      }
+      return result;
+    });
   };
 
   /* 供导出/导入面板使用 */
