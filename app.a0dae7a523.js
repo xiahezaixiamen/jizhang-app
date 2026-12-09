@@ -1587,12 +1587,12 @@ renderInsights();
 restoreViewState(view);
 if (reducedMotion()) return;
 var panels = document.querySelectorAll('.ov-hero-sub, #ov-cat-list, .ov-trends[open] .ov-saving-cards');
-Array.prototype.forEach.call(panels, function(panel){
+Array.prototype.forEach.call(panels, function(panel, idx){
 if (!panel.animate || !panel.getAnimations) return;
-// 连点时沿用正在入场的动画，避免卡片跳回到左端。
+// 连点时沿用正在入场的动画，避免卡片跳回原位。
 if (panel.getAnimations().some(function(a){ return a.id === 'period-enter'; })) return;
-panel.animate([{opacity:.35, transform:'translateX(-24px)'}, {opacity:1, transform:'none'}],
-{id:'period-enter', duration:340, easing:'cubic-bezier(.22,1,.36,1)'});
+panel.animate([{opacity:.25, transform:'translateY(7px)'}, {opacity:1, transform:'none'}],
+{id:'period-enter', duration:320, delay:idx * 36, fill:'backwards', easing:'cubic-bezier(.22,1,.36,1)'});
 });
 }
 function ovGetPayday(){
@@ -1719,6 +1719,20 @@ var heroVal = document.getElementById('ov-hero-val');
 if (heroVal){
 heroVal.className = 'ov-hero-val' + (!privacyOn && dailySum < -0.005 ? ' red' : '');
 heroVal.innerHTML = rollSpan(dailySum, fmtHeroAmt(moneyShort(dailySum)));
+}
+/* 总览主卡冷暖氛围光晕：隐私模式下严格清除，不泄露任何数值或比例 */
+var heroEl = document.getElementById('ov-hero');
+if (heroEl){
+var aura = '';
+if (!privacyOn){
+var totalBudget = db && db.budget && Number(db.budget.total) > 0 ? Number(db.budget.total) : 0;
+var budgetRatio = totalBudget > 0 ? m.expense / totalBudget : 0;
+if (dailySum < -0.005 || budgetRatio >= 1) aura = 'warm';
+else if (budgetRatio >= 0.8 || m.balance < -0.005) aura = 'amber';
+else if (m.balance > 0.005 && dailySum > 0) aura = 'cool';
+}
+if (aura) heroEl.setAttribute('data-aura', aura);
+else heroEl.removeAttribute('data-aura');
 }
 var heroFoot = document.getElementById('ov-hero-foot');
 if (heroFoot) heroFoot.textContent = dailyN
@@ -3302,6 +3316,11 @@ return c.size;
 CHANGELOG 第一条的 v 必须等于当前版本（release.py 会校验），
 所以「版本号」和「这次改了什么」永远不会对不上；只写用户看得懂的改动。 */
 var CHANGELOG = [
+{v:'176', date:'2026-12-09', items:[
+'总览主卡新增冷暖氛围光晕，随当前可花与预算余量平滑过渡（隐私模式自动恢复中性）',
+'消费日历与支出构成新增焦点锁定高亮，选中项突出显示、其余项柔和退暗',
+'统一金额与算薪页面的等宽数字排版，并优化周期切换的错峰轻过渡与次要信息视觉减噪'
+]},
 {v:'175', date:'2026-12-07', items:[
 '新增明细列表原生左滑快捷删除手势，轻滑即可一键删除并支持底部撤销',
 '优化手机版内联样式压缩与核心脚本预加载（preload），冷启动更轻更快'
