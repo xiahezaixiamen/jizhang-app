@@ -3748,6 +3748,10 @@ return c.size;
 CHANGELOG 第一条的 v 必须等于当前版本（release.py 会校验），
 所以「版本号」和「这次改了什么」永远不会对不上；只写用户看得懂的改动。 */
 var CHANGELOG = [
+{v:'179', date:'2026-12-09', items:[
+'新增「云端加密同步」：本地 AES-256-GCM 端到端加密后一键推/拉至个人 GitHub 私有仓库（兼容 Secret Gist 与支持 CORS 的自定义 WebDAV），换机换浏览器安全恢复',
+'新增「增量合并（Merge）与冲突预览」：云端一键同步与本地 JSON 导入均支持按记录 ID 合并合账、逐条对比选择冲突项及防删账复活保护，隐私模式全程金额遮罩'
+]},
 {v:'178', date:'2026-12-09', items:[
 '优化手机端「快速记账」分类横向滑动流畅度：恢复浏览器原生 GPU 合成滚动与惯性回弹，消除拖动卡顿与按压抖动',
 '优化手机端全局与弹窗触控监听：按需绑定非被动 touchmove，并关闭移动端弹窗遮罩全屏毛玻璃，页面滚动与弹窗滑动更跟手'
@@ -5711,12 +5715,15 @@ return;
 } catch(e){ /* 老浏览器没有 File 构造器，走下载 */ }
 fallback();
 }
-function exportJSON(){
-var payload = {version: 6, exported_at: new Date().toISOString(),
+function buildBackupPayload(){
+return {version: 6, exported_at: new Date().toISOString(),
 data: {accounts: db.accounts, transactions: db.transactions,
 dca: db.dca, fixed: db.fixed, skips: db.skips || [],
 budgets: loadBudgets(), wishlist: loadWishlist(), quickTemplates: loadQuickTemplates(), salary: salLoad(), payday: cpGetDay(), cycleMode: ovGetCycleMode(), surplusGoal: loadSurplusGoal(),
 themeMode: persistedThemeMode(), customBg: persistedCustomBg()}};
+}
+function exportJSON(){
+var payload = buildBackupPayload();
 shareOrDownload('记账备份-' + today() + '.json', JSON.stringify(payload, null, 2));
 }
 /* ================= 交互：备份提醒 ================= */
@@ -5900,6 +5907,23 @@ else localStorage.setItem(entry.key, entry.previous);
 throw e;
 }
 }
+async function applyRestoredUi(data){
+if ('salary' in data) salCfg = salLoad();
+if ('payday' in data){
+cpDayMem = data.payday;
+var cpDayEl = document.getElementById('cp-day');
+if (cpDayEl) cpDayEl.value = String(data.payday);
+}
+if ('themeMode' in data || 'customBg' in data){
+if (data.themeMode === 'custom') lsSet(THEME_CUSTOM_PERSIST_KEY, '1');
+if (typeof resetSessionTheme === 'function') resetSessionTheme();
+var tm = persistedThemeMode();
+if (tm === 'light' || tm === 'dark') lsSet(THEME_KEY, tm);
+applyTheme(resolveTheme(), false);
+if (typeof renderThemeSeg === 'function') renderThemeSeg();
+}
+await reload();
+}
 var importingBackup = false;
 function doImportJSON(ev){
 var file = ev.target.files[0];
@@ -5912,6 +5936,11 @@ reader.onload = async function(){
 try {
 var data = readBackup(JSON.parse(reader.result));
 var settings = backupSettings(data);
+if (typeof cloudSync !== 'undefined' && cloudSync && cloudSync.openLocalImportModal){
+importingBackup = false;
+cloudSync.openLocalImportModal(data, settings);
+return;
+}
 var records = data.transactions || data.expenses || [];
 var description = data.transactions ? '流水' : '历史支出';
 var message = '这份备份含 ' + data.accounts.length + ' 个账户、' + records.length + ' 笔' + description +
@@ -5921,20 +5950,7 @@ var message = '这份备份含 ' + data.accounts.length + ' 个账户、' + reco
 if (!(await askConfirm(message,
 {title: '导入备份', okLabel: '覆盖导入', danger: true}))) return;
 var res = await restoreBackup(data, settings);
-if ('salary' in data) salCfg = salLoad();
-if ('payday' in data){
-cpDayMem = data.payday;
-document.getElementById('cp-day').value = String(data.payday);
-}
-if ('themeMode' in data || 'customBg' in data){
-if (data.themeMode === 'custom') lsSet(THEME_CUSTOM_PERSIST_KEY, '1');
-if (typeof resetSessionTheme === 'function') resetSessionTheme();
-var tm = persistedThemeMode();
-if (tm === 'light' || tm === 'dark') lsSet(THEME_KEY, tm);
-applyTheme(resolveTheme(), false);
-renderThemeSeg();
-}
-await reload();
+await applyRestoredUi(data);
 alert('导入完成：' + res.accounts + ' 个账户、' + res.transactions + ' 条流水。');
 } catch(e){
 alert('导入失败：' + (e.message || '不是有效的备份文件'));
@@ -7300,6 +7316,7 @@ renderBackupStatus();
 function renderDataExtras(){
 renderThemeSeg();
 renderBackupStatus();
+if (typeof cloudSync !== 'undefined' && cloudSync && cloudSync.renderCard) cloudSync.renderCard();
 }
 function updateFab(){
 var fab = document.getElementById('fab');
@@ -9476,4 +9493,1516 @@ document.getElementById('ai-key').focus();
 };
 sync();
 return {sync:sync, forget:function(){ var n = savedFilters.size + savedAnalyses.size; savedFilters.clear(); savedAnalyses.clear(); clear(); return n; }, submit:submit};
+})();
+;
+/* ================= 私有加密云同步（AES-256-GCM）+ 增量合并（Merge）与冲突预览 ================= */
+var cloudSync = (function(){
+var CFG_KEY = 'jz_cloud_sync_cfg';
+var TOMB_KEY = 'jz_sync_tombstones';
+var DEFAULT_FILE = 'jizhang-sync.enc.json';
+var KDF_ITER = 200000;
+var ENVELOPE_FMT = 'jizhang-enc-v1';
+var TOMB_MAX = 300;
+var TOMB_DAYS = 90;
+var syncBusy = false;
+var sessionPass = '';
+/* ---------- 基础工具（严格 UTF-8 / 分块 Base64，避免大账本栈溢出） ---------- */
+function getCrypto(){
+var c = (typeof window !== 'undefined' && window.crypto) || (typeof crypto !== 'undefined' && crypto) || null;
+return c && c.subtle ? c : null;
+}
+function bytesToB64(bytes){
+var u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+var out = '', chunk = 8192;
+for (var i = 0; i < u8.length; i += chunk){
+var sub = u8.subarray(i, Math.min(i + chunk, u8.length));
+var bin = '';
+for (var j = 0; j < sub.length; j++) bin += String.fromCharCode(sub[j]);
+out += bin;
+}
+if (typeof btoa === 'function') return btoa(out);
+return Buffer.from(u8).toString('base64');
+}
+function b64ToBytes(b64){
+var clean = String(b64 || '').replace(/\s+/g, '');
+if (typeof atob === 'function'){
+var bin = atob(clean);
+var out = new Uint8Array(bin.length);
+for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+return out;
+}
+return new Uint8Array(Buffer.from(clean, 'base64'));
+}
+function utf8Encode(str){
+if (typeof TextEncoder !== 'undefined') return new TextEncoder().encode(String(str));
+return new Uint8Array(Buffer.from(String(str), 'utf8'));
+}
+function utf8Decode(bytes){
+if (typeof TextDecoder !== 'undefined') return new TextDecoder('utf-8').decode(bytes);
+return Buffer.from(bytes).toString('utf8');
+}
+function utf8ToB64(str){ return bytesToB64(utf8Encode(str)); }
+function b64ToUtf8(b64){ return utf8Decode(b64ToBytes(b64)); }
+function padIso(s){
+var m = /^(\d{4})-(\d{1,2})-(\d{1,2})/.exec(String(s || '').trim());
+if (!m) return String(s || '').trim();
+return m[1] + '-' + ('0' + m[2]).slice(-2) + '-' + ('0' + m[3]).slice(-2);
+}
+function round2(v){
+var n = Number(v || 0);
+return isFinite(n) ? Math.round(n * 100) / 100 : 0;
+}
+function normAccType(t){ return t === 'cash' ? 'deposit' : String(t || 'deposit'); }
+function maskMoney(v){
+if (typeof privacyOn !== 'undefined' && privacyOn) return '••••';
+return '¥' + round2(v).toFixed(2);
+}
+function fmtSyncTime(iso){
+if (!iso) return '';
+var d = new Date(iso);
+if (isNaN(d.getTime())) return String(iso).slice(0, 16);
+var pad = function(n){ return n < 10 ? '0' + n : String(n); };
+var ds = d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+var hm = pad(d.getHours()) + ':' + pad(d.getMinutes());
+return (typeof today === 'function' && ds === today()) ? ('今天 ' + hm) : (ds + ' ' + hm);
+}
+/* ---------- 本地配置 & 墓碑记录（绝不进入普通 JSON 备份） ---------- */
+function defaultConfig(){
+return {
+provider: 'github-repo',
+repo: '',
+path: DEFAULT_FILE,
+gistId: '',
+webdavUrl: '',
+webdavUser: '',
+webdavPass: '',
+token: '',
+passphrase: '',
+rememberPass: true,
+lastSyncAt: '',
+lastSha: ''
+};
+}
+function loadConfig(){
+var base = defaultConfig();
+try {
+var raw = lsGet(CFG_KEY);
+if (!raw) return base;
+var parsed = JSON.parse(raw);
+if (parsed && typeof parsed === 'object'){
+Object.keys(base).forEach(function(k){
+if (k in parsed && parsed[k] !== undefined && parsed[k] !== null){
+base[k] = typeof base[k] === 'boolean' ? !!parsed[k] : String(parsed[k]);
+}
+});
+}
+} catch(e){}
+if (base.provider !== 'github-repo' && base.provider !== 'github-gist' && base.provider !== 'webdav'){
+base.provider = 'github-repo';
+}
+if (!base.path.trim()) base.path = DEFAULT_FILE;
+return base;
+}
+function saveConfig(cfg){
+var clean = defaultConfig();
+Object.keys(clean).forEach(function(k){
+if (k in cfg) clean[k] = typeof clean[k] === 'boolean' ? !!cfg[k] : String(cfg[k] || '');
+});
+if (!clean.rememberPass) clean.passphrase = '';
+if (!clean.path.trim()) clean.path = DEFAULT_FILE;
+lsSet(CFG_KEY, JSON.stringify(clean));
+return clean;
+}
+function clearConfig(){
+sessionPass = '';
+lsSet(CFG_KEY, null);
+}
+function isConfigured(cfg){
+cfg = cfg || loadConfig();
+if (cfg.provider === 'github-repo') return !!(cfg.repo.trim() && cfg.token.trim());
+if (cfg.provider === 'github-gist') return !!cfg.token.trim();
+if (cfg.provider === 'webdav') return !!cfg.webdavUrl.trim();
+return false;
+}
+function providerLabel(p){
+if (p === 'github-repo') return 'GitHub 私有仓库';
+if (p === 'github-gist') return 'GitHub 私有 Gist';
+return '自定义 WebDAV';
+}
+function loadTombstones(){
+var out = {};
+try {
+var raw = lsGet(TOMB_KEY);
+if (!raw) return out;
+var parsed = JSON.parse(raw);
+if (!parsed || typeof parsed !== 'object') return out;
+var cutoff = Date.now() - TOMB_DAYS * 86400000;
+Object.keys(parsed).forEach(function(k){
+var ts = Number(parsed[k]);
+if (isFinite(ts) && ts >= cutoff) out[k] = ts;
+});
+} catch(e){}
+return out;
+}
+function saveTombstones(map){
+var entries = Object.keys(map || {}).map(function(k){ return [k, Number(map[k]) || 0]; })
+.filter(function(p){ return p[1] > 0; })
+.sort(function(a, b){ return b[1] - a[1]; })
+.slice(0, TOMB_MAX);
+var trimmed = {};
+entries.forEach(function(p){ trimmed[p[0]] = p[1]; });
+lsSet(TOMB_KEY, JSON.stringify(trimmed));
+return trimmed;
+}
+function recordTombstone(kind, id){
+if (!kind || !id) return;
+var map = loadTombstones();
+map[kind + ':' + String(id)] = Date.now();
+saveTombstones(map);
+}
+function mergeTombstones(a, b){
+var out = {};
+[a || {}, b || {}].forEach(function(src){
+Object.keys(src).forEach(function(k){
+var ts = Number(src[k]);
+if (isFinite(ts) && ts > (out[k] || 0)) out[k] = ts;
+});
+});
+return out;
+}
+function trackMutation(path, opts){
+var method = String((opts && opts.method) || 'GET').toUpperCase();
+var cleanPath = String(path || '').split('?')[0];
+if (method === 'DELETE'){
+var mt = /^\/api\/transactions\/([^/]+)$/.exec(cleanPath);
+if (mt){ recordTombstone('tx', decodeURIComponent(mt[1])); return; }
+var ma = /^\/api\/accounts\/([^/]+)$/.exec(cleanPath);
+if (ma){ recordTombstone('account', decodeURIComponent(ma[1])); return; }
+} else if (method === 'POST' && cleanPath === '/api/clear'){
+lsSet(TOMB_KEY, null);
+}
+}
+/* 钩住 api，在删除流水或账户成功后自动记录轻量墓碑，不改动 01-core.js 的 api 锚点 */
+if (typeof api === 'function'){
+var _baseApi = api;
+api = async function(path, opts){
+var res = await _baseApi(path, opts);
+try { trackMutation(path, opts); } catch(e){}
+return res;
+};
+}
+/* ---------- Web Crypto AES-256-GCM 加解密 ---------- */
+async function deriveAesKey(passphrase, saltBytes, iterations, usages){
+var c = getCrypto();
+if (!c) throw new Error('当前环境不支持 Web Crypto 加密（请使用 HTTPS 或 localhost 访问）');
+var baseKey = await c.subtle.importKey(
+'raw', utf8Encode(passphrase), {name: 'PBKDF2'}, false, ['deriveKey']
+);
+return await c.subtle.deriveKey(
+{name: 'PBKDF2', salt: saltBytes, iterations: iterations, hash: 'SHA-256'},
+baseKey,
+{name: 'AES-GCM', length: 256},
+false,
+usages
+);
+}
+async function encryptPayload(obj, passphrase, iterOverride){
+var pass = String(passphrase || '');
+if (!pass) throw new Error('请输入加密口令');
+var c = getCrypto();
+if (!c) throw new Error('当前环境不支持 Web Crypto 加密（请使用 HTTPS 或 localhost 访问）');
+var iter = iterOverride || KDF_ITER;
+var salt = c.getRandomValues(new Uint8Array(16));
+var iv = c.getRandomValues(new Uint8Array(12));
+var key = await deriveAesKey(pass, salt, iter, ['encrypt']);
+var plainBytes = utf8Encode(JSON.stringify(obj));
+var cipherBuf = await c.subtle.encrypt({name: 'AES-GCM', iv: iv}, key, plainBytes);
+return JSON.stringify({
+format: ENVELOPE_FMT,
+kdf: 'PBKDF2-SHA256',
+iter: iter,
+salt: bytesToB64(salt),
+iv: bytesToB64(iv),
+ct: bytesToB64(new Uint8Array(cipherBuf)),
+updatedAt: new Date().toISOString()
+});
+}
+async function decryptPayload(envelopeText, passphrase){
+var pass = String(passphrase || '');
+if (!pass) throw new Error('请输入加密口令');
+var env;
+try { env = typeof envelopeText === 'string' ? JSON.parse(envelopeText) : envelopeText; }
+catch(e){ throw new Error('云端文件格式无法识别，不是有效的加密账本'); }
+if (!env || env.format !== ENVELOPE_FMT || !env.salt || !env.iv || !env.ct){
+throw new Error('云端文件格式不匹配，请确认文件名与同步来源');
+}
+var iter = Math.floor(Number(env.iter) || KDF_ITER);
+if (!isFinite(iter) || iter < 1000 || iter > 2000000) throw new Error('加密参数异常');
+var key = await deriveAesKey(pass, b64ToBytes(env.salt), iter, ['decrypt']);
+var plainBuf;
+try {
+plainBuf = await getCrypto().subtle.decrypt(
+{name: 'AES-GCM', iv: b64ToBytes(env.iv)},
+key,
+b64ToBytes(env.ct)
+);
+} catch(e){
+throw new Error('解密失败：加密口令不正确，或云端密文已损坏');
+}
+try {
+return {payload: JSON.parse(utf8Decode(new Uint8Array(plainBuf))), updatedAt: env.updatedAt || ''};
+} catch(e){
+throw new Error('解密后的数据解析失败');
+}
+}
+/* ---------- 增量合并（Merge）引擎与冲突比对 ---------- */
+function normAccount(a){
+return {
+id: String(a.id || '').trim(),
+name: String(a.name || '').trim(),
+type: normAccType(a.type),
+initial_balance: round2(a.initial_balance),
+initial_date: padIso(a.initial_date || (typeof today === 'function' ? today() : '')),
+note: String(a.note || '').trim(),
+parent_account_id: '',
+archived: !!a.archived
+};
+}
+function normTx(t){
+var typ = String(t.type || 'expense');
+return {
+id: String(t.id || '').trim(),
+date: padIso(t.date),
+type: typ,
+accountId: String(t.accountId != null ? t.accountId : (t.account_id || '')).trim(),
+toAccountId: typ === 'transfer' ? String(t.toAccountId != null ? t.toAccountId : (t.to_account_id || '')).trim() : '',
+category: (typ === 'expense' || typ === 'income') ? String(t.category || '其他').trim() : '',
+amount: round2(t.amount),
+note: String(t.note || '').trim(),
+reimbursable: (typ === 'expense' || typ === 'income') && !!t.reimbursable,
+legacyUnassigned: !!t.legacyUnassigned
+};
+}
+function normDca(v){
+return {
+ruleId: String(v.ruleId || v.rule_id || 'dca').trim() || 'dca',
+effectiveFrom: padIso(v.effectiveFrom || v.effective_from),
+amount: round2(v.amount),
+fromId: String(v.fromId || v.from_id || '').trim(),
+toId: String(v.toId || v.to_id || '').trim(),
+weekdaysOnly: v.weekdaysOnly !== undefined ? !!v.weekdaysOnly : (v.weekdays_only !== undefined ? !!v.weekdays_only : true),
+monthlyDay: Math.max(0, Math.min(31, Math.floor(Number(v.monthlyDay || v.monthly_day || 0)) || 0)),
+cycle: String(v.cycle || '').trim(),
+note: String(v.note || '').trim(),
+enabled: v.enabled !== false
+};
+}
+function normFixed(v){
+return {
+ruleId: String(v.ruleId || v.rule_id || 'default').trim() || 'default',
+effectiveFrom: padIso(v.effectiveFrom || v.effective_from),
+amount: round2(v.amount),
+accountId: String(v.accountId || v.account_id || '').trim(),
+category: String(v.category || '其他').trim() || '其他',
+weekdaysOnly: !!(v.weekdaysOnly !== undefined ? v.weekdaysOnly : v.weekdays_only),
+monthlyDay: Math.max(0, Math.min(31, Math.floor(Number(v.monthlyDay || v.monthly_day || 0)) || 0)),
+cycle: String(v.cycle || '').trim(),
+note: String(v.note || '').trim(),
+enabled: v.enabled !== false,
+reimbursable: !!v.reimbursable
+};
+}
+function normSkip(s){
+var rid = String(s.ruleId || s.rule_id || 'default').trim() || 'default';
+var ds = padIso(s.date);
+return {ruleId: rid, date: ds};
+}
+function normWish(w){
+return {
+id: String(w.id || '').trim(),
+name: String(w.name || '').trim(),
+price: round2(w.price),
+category: String(w.category || '购物').trim() || '购物',
+note: String(w.note || '').trim()
+};
+}
+function normQuick(q){
+return {
+id: String(q.id || '').trim(),
+name: String(q.name || '').trim(),
+cat: String(q.cat || '餐饮').trim() || '餐饮',
+amount: round2(q.amount),
+accountId: String(q.accountId || '').trim()
+};
+}
+function canonicalStr(obj){
+if (obj === null || typeof obj !== 'object') return JSON.stringify(obj);
+if (Array.isArray(obj)) return '[' + obj.map(canonicalStr).join(',') + ']';
+return '{' + Object.keys(obj).sort().map(function(k){
+return JSON.stringify(k) + ':' + canonicalStr(obj[k]);
+}).join(',') + '}';
+}
+function acctNameFrom(map, id){
+var a = map && map[id];
+return a ? a.name : (id || '未知账户');
+}
+function fmtAccountSummary(a){
+var tp = (typeof TYPE_META !== 'undefined' && TYPE_META[a.type]) ? TYPE_META[a.type].label : a.type;
+var parts = [a.name, tp, '初值 ' + maskMoney(a.initial_balance), a.initial_date];
+if (a.archived) parts.push('已归档');
+if (a.note) parts.push(a.note);
+return parts.join(' · ');
+}
+function fmtTxSummary(t, accMap){
+var tLabel = {expense:'支出', income:'收入', transfer:'转账', adjust:'调整'}[t.type] || t.type;
+var accTxt = t.type === 'transfer'
+? (acctNameFrom(accMap, t.accountId) + ' → ' + acctNameFrom(accMap, t.toAccountId))
+: acctNameFrom(accMap, t.accountId);
+var parts = [t.date, tLabel, maskMoney(t.amount), accTxt];
+if (t.category) parts.push(t.category);
+if (t.reimbursable) parts.push('报销');
+if (t.note) parts.push(t.note);
+return parts.join(' · ');
+}
+function fmtDcaSummary(v, accMap){
+var parts = [v.note || '定投', maskMoney(v.amount),
+acctNameFrom(accMap, v.fromId) + ' → ' + acctNameFrom(accMap, v.toId),
+v.enabled ? '启用' : '暂停'];
+if (v.cycle) parts.push(v.cycle);
+return parts.join(' · ');
+}
+function fmtFixedSummary(v, accMap){
+var parts = [v.note || v.category, maskMoney(v.amount),
+acctNameFrom(accMap, v.accountId), v.enabled ? '启用' : '暂停'];
+if (v.cycle) parts.push(v.cycle);
+return parts.join(' · ');
+}
+function fmtSettingSummary(field, val){
+if (field === 'budgets'){
+var nCats = val && val.cats ? Object.keys(val.cats).length : 0;
+return '总预算 ' + maskMoney(val && val.total || 0) + ' · ' + nCats + ' 个分类预算';
+}
+if (field === 'salary'){
+return '月薪 ' + maskMoney(val && val.monthly || 0) + ' · ' + ((val && val.start) || '') + '-' + ((val && val.end) || '');
+}
+if (field === 'payday') return '每月 ' + val + ' 号发薪';
+if (field === 'cycleMode') return val === 'payday' ? '按发薪周期统计' : '按自然月统计';
+if (field === 'surplusGoal') return '月结余目标 ' + maskMoney(val || 0);
+if (field === 'themeMode') return '外观：' + ({auto:'跟随系统', light:'浅色', dark:'深色', custom:'自定义'}[val] || val);
+if (field === 'customBg') return '自定义背景 ' + val;
+return String(val);
+}
+function diffFieldNames(a, b, labels){
+var out = [];
+Object.keys(labels).forEach(function(k){
+if (canonicalStr(a[k]) !== canonicalStr(b[k])) out.push(labels[k]);
+});
+return out;
+}
+/* 三方比对：支持纯合并（导入备份）与带墓碑的双向云同步 */
+function diffSnapshots(localData, remoteData, opts){
+opts = opts || {};
+var localTombs = opts.localTombstones || {};
+var remoteTombs = opts.remoteTombstones || {};
+var useTombs = !!opts.useTombstones;
+var lAccs = (localData.accounts || []).map(normAccount).filter(function(x){ return x.id; });
+var rAccs = (remoteData.accounts || []).map(normAccount).filter(function(x){ return x.id; });
+var lTxs = (localData.transactions || []).map(normTx).filter(function(x){ return x.id; });
+var rTxs = (remoteData.transactions || []).map(normTx).filter(function(x){ return x.id; });
+var lDca = (localData.dca || []).map(normDca).filter(function(x){ return x.effectiveFrom; });
+var rDca = (remoteData.dca || []).map(normDca).filter(function(x){ return x.effectiveFrom; });
+var lFix = (localData.fixed || []).map(normFixed).filter(function(x){ return x.effectiveFrom; });
+var rFix = (remoteData.fixed || []).map(normFixed).filter(function(x){ return x.effectiveFrom; });
+var lSkips = (localData.skips || []).map(normSkip).filter(function(x){ return x.date; });
+var rSkips = (remoteData.skips || []).map(normSkip).filter(function(x){ return x.date; });
+var lWish = Array.isArray(localData.wishlist) ? localData.wishlist.map(normWish).filter(function(x){ return x.id; }) : [];
+var rWish = Array.isArray(remoteData.wishlist) ? remoteData.wishlist.map(normWish).filter(function(x){ return x.id; }) : [];
+var lQk = Array.isArray(localData.quickTemplates) ? localData.quickTemplates.map(normQuick).filter(function(x){ return x.id; }) : [];
+var rQk = Array.isArray(remoteData.quickTemplates) ? remoteData.quickTemplates.map(normQuick).filter(function(x){ return x.id; }) : [];
+var accMap = {};
+lAccs.forEach(function(a){ accMap[a.id] = a; });
+rAccs.forEach(function(a){ if (!accMap[a.id]) accMap[a.id] = a; });
+var conflicts = [];
+var summary = {
+addAccounts: 0, addTxs: 0, addRules: 0, addExtras: 0, addSkips: 0,
+localOnlyAccounts: 0, localOnlyTxs: 0, localOnlyRules: 0, localOnlyExtras: 0, localOnlySkips: 0,
+sameCount: 0, deleteChoices: 0
+};
+function compareList(kind, lList, rList, keyFn, titleFn, sumFn, fieldLabels, tombKind, addStat, localStat){
+var lMap = {}, rMap = {};
+lList.forEach(function(x){ lMap[keyFn(x)] = x; });
+rList.forEach(function(x){ rMap[keyFn(x)] = x; });
+Object.keys(rMap).forEach(function(k){
+var rItem = rMap[k], lItem = lMap[k];
+if (!lItem){
+if (useTombs && tombKind && localTombs[tombKind + ':' + k]){
+summary.deleteChoices++;
+conflicts.push({
+uid: kind + ':' + k, kind: kind, key: k, mode: 'local-deleted',
+defaultChoice: 'local',
+title: titleFn(rItem),
+diffFields: ['本机已删除'],
+localSummary: '本机已删除该记录',
+remoteSummary: sumFn(rItem),
+localItem: null, remoteItem: rItem
+});
+} else {
+summary[addStat]++;
+}
+return;
+}
+if (canonicalStr(lItem) === canonicalStr(rItem)){
+summary.sameCount++;
+} else {
+conflicts.push({
+uid: kind + ':' + k, kind: kind, key: k, mode: 'both-changed',
+defaultChoice: 'local',
+title: titleFn(lItem),
+diffFields: diffFieldNames(lItem, rItem, fieldLabels),
+localSummary: sumFn(lItem),
+remoteSummary: sumFn(rItem),
+localItem: lItem, remoteItem: rItem
+});
+}
+});
+Object.keys(lMap).forEach(function(k){
+if (rMap[k]) return;
+var lItem = lMap[k];
+if (useTombs && tombKind && remoteTombs[tombKind + ':' + k]){
+summary.deleteChoices++;
+conflicts.push({
+uid: kind + ':' + k, kind: kind, key: k, mode: 'remote-deleted',
+defaultChoice: 'remote',
+title: titleFn(lItem),
+diffFields: ['云端已删除'],
+localSummary: sumFn(lItem),
+remoteSummary: '云端已删除该记录',
+localItem: lItem, remoteItem: null
+});
+} else {
+summary[localStat]++;
+}
+});
+}
+compareList('account', lAccs, rAccs,
+function(a){ return a.id; },
+function(a){ return '账户 · ' + (a.name || a.id); },
+fmtAccountSummary,
+{name:'名称', type:'类型', initial_balance:'建账余额', initial_date:'建账日期', note:'备注', archived:'归档状态'},
+'account', 'addAccounts', 'localOnlyAccounts');
+compareList('tx', lTxs, rTxs,
+function(t){ return t.id; },
+function(t){ return (t.date || '') + ' ' + (t.category || {transfer:'转账', adjust:'调整'}[t.type] || '流水'); },
+function(t){ return fmtTxSummary(t, accMap); },
+{date:'日期', type:'类型', accountId:'账户', toAccountId:'转入账户', category:'分类', amount:'金额', note:'备注', reimbursable:'报销'},
+'tx', 'addTxs', 'localOnlyTxs');
+compareList('dca', lDca, rDca,
+function(v){ return v.ruleId + '|' + v.effectiveFrom; },
+function(v){ return '定投 · ' + (v.note || v.ruleId) + ' (' + v.effectiveFrom + ')'; },
+function(v){ return fmtDcaSummary(v, accMap); },
+{amount:'金额', fromId:'扣款账户', toId:'转入账户', weekdaysOnly:'工作日', monthlyDay:'每月日', cycle:'周期', note:'备注', enabled:'状态'},
+null, 'addRules', 'localOnlyRules');
+compareList('fixed', lFix, rFix,
+function(v){ return v.ruleId + '|' + v.effectiveFrom; },
+function(v){ return '固定支出 · ' + (v.note || v.category) + ' (' + v.effectiveFrom + ')'; },
+function(v){ return fmtFixedSummary(v, accMap); },
+{amount:'金额', accountId:'账户', category:'分类', weekdaysOnly:'工作日', monthlyDay:'每月日', cycle:'周期', note:'备注', enabled:'状态', reimbursable:'报销'},
+null, 'addRules', 'localOnlyRules');
+if ('wishlist' in remoteData){
+compareList('wishlist', lWish, rWish,
+function(w){ return w.id; },
+function(w){ return '心愿单 · ' + w.name; },
+function(w){ return w.name + ' · ' + maskMoney(w.price) + (w.note ? ' · ' + w.note : ''); },
+{name:'名称', price:'价格', category:'分类', note:'备注'},
+null, 'addExtras', 'localOnlyExtras');
+}
+if ('quickTemplates' in remoteData){
+compareList('quick', lQk, rQk,
+function(q){ return q.id; },
+function(q){ return '快捷项 · ' + q.name; },
+function(q){ return q.name + ' · ' + q.cat + (q.amount > 0 ? ' · ' + maskMoney(q.amount) : ' · 手填金额'); },
+{name:'名称', cat:'分类', amount:'金额', accountId:'账户'},
+null, 'addExtras', 'localOnlyExtras');
+}
+var lSkipSet = {}, rSkipSet = {};
+lSkips.forEach(function(s){ lSkipSet[s.ruleId + '|' + s.date] = 1; });
+rSkips.forEach(function(s){ rSkipSet[s.ruleId + '|' + s.date] = 1; });
+Object.keys(rSkipSet).forEach(function(k){ if (!lSkipSet[k]) summary.addSkips++; });
+Object.keys(lSkipSet).forEach(function(k){ if (!rSkipSet[k]) summary.localOnlySkips++; });
+var localIsEmpty = !lAccs.length && !lTxs.length && !lDca.length && !lFix.length;
+var singleSettings = [
+['budgets', '月度预算'], ['salary', '算薪设置'], ['payday', '发薪日'],
+['cycleMode', '统计周期'], ['surplusGoal', '结余目标'],
+['themeMode', '外观模式'], ['customBg', '自定义背景色']
+];
+singleSettings.forEach(function(pair){
+var f = pair[0], label = pair[1];
+if (!(f in remoteData)) return;
+var lVal = localData[f], rVal = remoteData[f];
+if (canonicalStr(lVal) === canonicalStr(rVal)){
+summary.sameCount++;
+} else {
+conflicts.push({
+uid: 'setting:' + f, kind: 'setting', key: f, mode: 'both-changed',
+defaultChoice: localIsEmpty ? 'remote' : 'local',
+title: '设置 · ' + label,
+diffFields: [label],
+localSummary: fmtSettingSummary(f, lVal),
+remoteSummary: fmtSettingSummary(f, rVal),
+localItem: lVal, remoteItem: rVal
+});
+}
+});
+var totalRemoteNew = summary.addAccounts + summary.addTxs + summary.addRules + summary.addExtras + summary.addSkips;
+var totalLocalOnly = summary.localOnlyAccounts + summary.localOnlyTxs + summary.localOnlyRules + summary.localOnlyExtras + summary.localOnlySkips;
+return {
+summary: summary,
+conflicts: conflicts,
+totalRemoteNew: totalRemoteNew,
+totalLocalOnly: totalLocalOnly,
+isIdentical: totalRemoteNew === 0 && totalLocalOnly === 0 && conflicts.length === 0
+};
+}
+/* 根据用户冲突选择构建最终合并快照（严格保证外键完整性，先合账户再合流水与规则） */
+function buildMergedSnapshot(localData, remoteData, choices, opts){
+choices = choices || {};
+opts = opts || {};
+var diff = diffSnapshots(localData, remoteData, opts);
+var choiceOf = function(uid, fallback){
+return choices[uid] === 'remote' ? 'remote' : (choices[uid] === 'local' ? 'local' : (fallback || 'local'));
+};
+var conflictByUid = {};
+diff.conflicts.forEach(function(c){ conflictByUid[c.uid] = c; });
+function mergeByKey(kind, lList, rList, keyFn){
+var lMap = {}, rMap = {}, order = [];
+lList.forEach(function(x){ var k = keyFn(x); if (!lMap[k]) order.push(k); lMap[k] = x; });
+rList.forEach(function(x){ var k = keyFn(x); if (!lMap[k] && !rMap[k]) order.push(k); rMap[k] = x; });
+var out = [];
+order.forEach(function(k){
+var uid = kind + ':' + k;
+var conf = conflictByUid[uid];
+if (conf){
+var pick = choiceOf(uid, conf.defaultChoice);
+var chosen = pick === 'remote' ? conf.remoteItem : conf.localItem;
+if (chosen) out.push(chosen);
+return;
+}
+if (lMap[k]) out.push(lMap[k]);
+else if (rMap[k]) out.push(rMap[k]);
+});
+return out;
+}
+var mergedAccounts = mergeByKey('account',
+(localData.accounts || []).map(normAccount).filter(function(x){ return x.id; }),
+(remoteData.accounts || []).map(normAccount).filter(function(x){ return x.id; }),
+function(a){ return a.id; });
+var validAccIds = {};
+mergedAccounts.forEach(function(a){ validAccIds[a.id] = 1; });
+var mergedTxs = mergeByKey('tx',
+(localData.transactions || []).map(normTx).filter(function(x){ return x.id; }),
+(remoteData.transactions || []).map(normTx).filter(function(x){ return x.id; }),
+function(t){ return t.id; })
+.filter(function(t){
+if (t.type === 'transfer'){
+return !!(validAccIds[t.accountId] && validAccIds[t.toAccountId] && t.accountId !== t.toAccountId);
+}
+if (t.type === 'expense' && t.accountId === '' && t.legacyUnassigned) return true;
+return !!validAccIds[t.accountId];
+})
+.sort(function(a, b){ return a.date < b.date ? -1 : (a.date > b.date ? 1 : 0); });
+var mergedDca = mergeByKey('dca',
+(localData.dca || []).map(normDca).filter(function(x){ return x.effectiveFrom; }),
+(remoteData.dca || []).map(normDca).filter(function(x){ return x.effectiveFrom; }),
+function(v){ return v.ruleId + '|' + v.effectiveFrom; })
+.filter(function(v){ return !!(validAccIds[v.fromId] && validAccIds[v.toId] && v.fromId !== v.toId); });
+var mergedFixed = mergeByKey('fixed',
+(localData.fixed || []).map(normFixed).filter(function(x){ return x.effectiveFrom; }),
+(remoteData.fixed || []).map(normFixed).filter(function(x){ return x.effectiveFrom; }),
+function(v){ return v.ruleId + '|' + v.effectiveFrom; })
+.filter(function(v){ return !!validAccIds[v.accountId]; });
+var skipMap = {}, mergedSkips = [];
+(localData.skips || []).concat(remoteData.skips || []).map(normSkip).forEach(function(s){
+if (!s.date) return;
+var k = s.ruleId + '|' + s.date;
+if (!skipMap[k]){ skipMap[k] = 1; mergedSkips.push(s); }
+});
+var merged = {
+accounts: mergedAccounts,
+transactions: mergedTxs,
+dca: mergedDca,
+fixed: mergedFixed,
+skips: mergedSkips
+};
+if ('wishlist' in localData || 'wishlist' in remoteData){
+merged.wishlist = mergeByKey('wishlist',
+Array.isArray(localData.wishlist) ? localData.wishlist.map(normWish).filter(function(x){ return x.id; }) : [],
+Array.isArray(remoteData.wishlist) ? remoteData.wishlist.map(normWish).filter(function(x){ return x.id; }) : [],
+function(w){ return w.id; });
+}
+if ('quickTemplates' in localData || 'quickTemplates' in remoteData){
+merged.quickTemplates = mergeByKey('quick',
+Array.isArray(localData.quickTemplates) ? localData.quickTemplates.map(normQuick).filter(function(x){ return x.id; }) : [],
+Array.isArray(remoteData.quickTemplates) ? remoteData.quickTemplates.map(normQuick).filter(function(x){ return x.id; }) : [],
+function(q){ return q.id; });
+}
+['budgets', 'salary', 'payday', 'cycleMode', 'surplusGoal', 'themeMode', 'customBg'].forEach(function(f){
+if (!(f in localData) && !(f in remoteData)) return;
+var conf = conflictByUid['setting:' + f];
+if (conf){
+merged[f] = choiceOf(conf.uid, conf.defaultChoice) === 'remote' ? remoteData[f] : localData[f];
+} else {
+merged[f] = (f in localData) ? localData[f] : remoteData[f];
+}
+});
+var settings = backupSettings(merged);
+var usedRemote = diff.conflicts.some(function(c){ return choiceOf(c.uid, c.defaultChoice) === 'remote'; });
+var usedLocal = diff.conflicts.some(function(c){ return choiceOf(c.uid, c.defaultChoice) === 'local'; });
+return {
+data: merged,
+settings: settings,
+diff: diff,
+needsLocalWrite: diff.totalRemoteNew > 0 || usedRemote,
+needsRemotePush: diff.totalLocalOnly > 0 || usedLocal
+};
+}
+/* ---------- 云端传输适配器（GitHub 私有仓库 / Secret Gist / 自定义 WebDAV） ---------- */
+async function timedFetch(url, opts){
+var controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+var reqOpts = Object.assign({
+credentials: 'omit',
+cache: 'no-store',
+referrerPolicy: 'no-referrer'
+}, opts || {});
+if (controller) reqOpts.signal = controller.signal;
+var timer = controller ? setTimeout(function(){ controller.abort(); }, 30000) : 0;
+try {
+return await fetch(url, reqOpts);
+} catch(e){
+if (e && e.name === 'AbortError') throw new Error('网络请求超时，请检查网络后重试');
+throw e;
+} finally {
+if (timer) clearTimeout(timer);
+}
+}
+function encodeRepoPath(p){
+return String(p || DEFAULT_FILE).replace(/^\/+/, '').split('/').filter(Boolean)
+.map(function(seg){ return encodeURIComponent(seg); }).join('/');
+}
+function parseRepoSlug(slug){
+var s = String(slug || '').trim().replace(/^https?:\/\/github\.com\//i, '').replace(/\.git$/i, '').replace(/^\/+|\/+$/g, '');
+if (!/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(s)){
+throw new Error('仓库格式应为「用户名/仓库名」，例如 xiahezaixiamen/jizhang-vault');
+}
+return s;
+}
+function ghHeaders(token){
+return {
+'Authorization': 'Bearer ' + String(token || '').trim(),
+'Accept': 'application/vnd.github+json',
+'X-GitHub-Api-Version': '2022-11-28'
+};
+}
+function ghErrorText(status, body){
+var msg = body && body.message ? String(body.message) : '';
+if (status === 401) return 'GitHub Token 无效或已过期，请检查令牌是否正确';
+if (status === 403) return 'GitHub 权限不足（请确认 Token 已勾选该仓库 Contents: Read and write）';
+if (status === 404) return '找不到指定仓库或 Token 无权访问该私有仓库';
+if (status === 409) return '云端刚刚被另一台设备更新，请重新点击「一键同步」合并';
+return 'GitHub 请求失败（HTTP ' + status + (msg ? '：' + msg : '') + '）';
+}
+function getAdapter(cfg){
+if (cfg.provider === 'github-repo'){
+var repo = parseRepoSlug(cfg.repo);
+var pathSeg = encodeRepoPath(cfg.path || DEFAULT_FILE);
+var token = String(cfg.token || '').trim();
+if (!token) throw new Error('请填写 GitHub Token');
+return {
+label: 'GitHub 私有仓库',
+target: repo,
+test: async function(){
+var res = await timedFetch('https://api.github.com/repos/' + repo, {method: 'GET', headers: ghHeaders(token)});
+var body = null;
+try { body = await res.json(); } catch(e){}
+if (!res.ok) throw new Error(ghErrorText(res.status, body));
+return {ok: true, isPrivate: !!(body && body.private)};
+},
+pull: async function(){
+var url = 'https://api.github.com/repos/' + repo + '/contents/' + pathSeg;
+var res = await timedFetch(url, {method: 'GET', headers: ghHeaders(token)});
+if (res.status === 404) return {exists: false, sha: '', text: null};
+var body = null;
+try { body = await res.json(); } catch(e){}
+if (!res.ok) throw new Error(ghErrorText(res.status, body));
+var contentB64 = body && body.content ? String(body.content) : '';
+/* 文件大于 1MB 时 GitHub Contents API 不内联 content，回退读取 git blob */
+if (!contentB64 && body && body.sha){
+var bRes = await timedFetch('https://api.github.com/repos/' + repo + '/git/blobs/' + encodeURIComponent(body.sha), {
+method: 'GET', headers: ghHeaders(token)
+});
+var bBody = null;
+try { bBody = await bRes.json(); } catch(e){}
+if (!bRes.ok) throw new Error(ghErrorText(bRes.status, bBody));
+contentB64 = bBody && bBody.content ? String(bBody.content) : '';
+}
+return {exists: true, sha: String((body && body.sha) || ''), text: b64ToUtf8(contentB64)};
+},
+push: async function(text, sha){
+var url = 'https://api.github.com/repos/' + repo + '/contents/' + pathSeg;
+var payload = {
+message: 'sync: ' + new Date().toISOString().slice(0, 19).replace('T', ' '),
+content: utf8ToB64(text)
+};
+if (sha) payload.sha = sha;
+var headers = Object.assign({'Content-Type': 'application/json'}, ghHeaders(token));
+var res = await timedFetch(url, {method: 'PUT', headers: headers, body: JSON.stringify(payload)});
+var body = null;
+try { body = await res.json(); } catch(e){}
+if (!res.ok) throw new Error(ghErrorText(res.status, body));
+return {sha: String((body && body.content && body.content.sha) || '')};
+}
+};
+}
+if (cfg.provider === 'github-gist'){
+var gToken = String(cfg.token || '').trim();
+var fileName = String(cfg.path || DEFAULT_FILE).trim() || DEFAULT_FILE;
+if (!gToken) throw new Error('请填写 GitHub Token');
+return {
+label: 'GitHub 私有 Gist',
+target: cfg.gistId ? ('Gist ' + cfg.gistId.slice(0, 8)) : '自动匹配私有 Gist',
+test: async function(){
+var url = cfg.gistId
+? ('https://api.github.com/gists/' + encodeURIComponent(cfg.gistId.trim()))
+: 'https://api.github.com/gists?per_page=10';
+var res = await timedFetch(url, {method: 'GET', headers: ghHeaders(gToken)});
+var body = null;
+try { body = await res.json(); } catch(e){}
+if (!res.ok) throw new Error(ghErrorText(res.status, body));
+return {ok: true, isPrivate: true};
+},
+pull: async function(){
+var gid = String(cfg.gistId || '').trim();
+var gist = null;
+if (gid){
+var r1 = await timedFetch('https://api.github.com/gists/' + encodeURIComponent(gid), {
+method: 'GET', headers: ghHeaders(gToken)
+});
+if (r1.status === 404) return {exists: false, sha: '', text: null};
+var b1 = null; try { b1 = await r1.json(); } catch(e){}
+if (!r1.ok) throw new Error(ghErrorText(r1.status, b1));
+gist = b1;
+} else {
+var r2 = await timedFetch('https://api.github.com/gists?per_page=100', {
+method: 'GET', headers: ghHeaders(gToken)
+});
+var list = null; try { list = await r2.json(); } catch(e){}
+if (!r2.ok) throw new Error(ghErrorText(r2.status, list));
+var hit = Array.isArray(list) ? list.find(function(g){ return g && g.files && g.files[fileName]; }) : null;
+if (!hit) return {exists: false, sha: '', text: null};
+gid = hit.id;
+var r3 = await timedFetch('https://api.github.com/gists/' + encodeURIComponent(gid), {
+method: 'GET', headers: ghHeaders(gToken)
+});
+var b3 = null; try { b3 = await r3.json(); } catch(e){}
+if (!r3.ok) throw new Error(ghErrorText(r3.status, b3));
+gist = b3;
+}
+var f = gist && gist.files && gist.files[fileName];
+if (!f) return {exists: false, sha: '', text: null, gistId: gid};
+var txt = f.content;
+if (f.truncated && f.raw_url){
+var rr = await timedFetch(f.raw_url, {method: 'GET', headers: ghHeaders(gToken)});
+if (!rr.ok) throw new Error('读取 Gist 完整内容失败（HTTP ' + rr.status + '）');
+txt = await rr.text();
+}
+return {exists: true, sha: gist.id, text: txt, gistId: gist.id};
+},
+push: async function(text){
+var gid = String(cfg.gistId || '').trim();
+var files = {};
+files[fileName] = {content: text};
+var url = gid ? ('https://api.github.com/gists/' + encodeURIComponent(gid)) : 'https://api.github.com/gists';
+var method = gid ? 'PATCH' : 'POST';
+var body = gid ? {files: files} : {description: 'Jizhang Encrypted Sync', public: false, files: files};
+var headers = Object.assign({'Content-Type': 'application/json'}, ghHeaders(gToken));
+var res = await timedFetch(url, {method: method, headers: headers, body: JSON.stringify(body)});
+var data = null; try { data = await res.json(); } catch(e){}
+if (!res.ok) throw new Error(ghErrorText(res.status, data));
+return {sha: String((data && data.id) || gid), gistId: String((data && data.id) || gid)};
+}
+};
+}
+var wUrl = String(cfg.webdavUrl || '').trim();
+if (!/^https?:\/\//i.test(wUrl)) throw new Error('请填写以 https:// 开头的完整 WebDAV 文件地址');
+var wHeaders = {};
+if (cfg.webdavUser || cfg.webdavPass){
+wHeaders.Authorization = 'Basic ' + utf8ToB64(String(cfg.webdavUser || '') + ':' + String(cfg.webdavPass || ''));
+}
+return {
+label: '自定义 WebDAV',
+target: wUrl.replace(/^https?:\/\//i, '').slice(0, 36),
+test: async function(){
+try {
+var res = await timedFetch(wUrl, {method: 'GET', headers: wHeaders});
+if (res.status === 401 || res.status === 403) throw new Error('WebDAV 账号或应用密码错误');
+if (!res.ok && res.status !== 404) throw new Error('WebDAV 响应异常（HTTP ' + res.status + '）');
+return {ok: true, isPrivate: true};
+} catch(e){
+if (e instanceof TypeError) throw new Error('无法连接 WebDAV（目标服务器需支持跨域 CORS，坚果云需经个人代理访问）');
+throw e;
+}
+},
+pull: async function(){
+try {
+var res = await timedFetch(wUrl, {method: 'GET', headers: wHeaders});
+if (res.status === 404) return {exists: false, sha: '', text: null};
+if (res.status === 401 || res.status === 403) throw new Error('WebDAV 鉴权失败，请检查账号和密码');
+if (!res.ok) throw new Error('WebDAV 拉取失败（HTTP ' + res.status + '）');
+return {exists: true, sha: res.headers ? (res.headers.get('etag') || '') : '', text: await res.text()};
+} catch(e){
+if (e instanceof TypeError) throw new Error('拉取失败（WebDAV 跨域被浏览器拦截或网络不可达）');
+throw e;
+}
+},
+push: async function(text){
+try {
+var h = Object.assign({'Content-Type': 'application/json; charset=utf-8'}, wHeaders);
+var res = await timedFetch(wUrl, {method: 'PUT', headers: h, body: text});
+if (res.status === 401 || res.status === 403) throw new Error('WebDAV 写入被拒绝，请检查权限');
+if (!res.ok) throw new Error('WebDAV 上传失败（HTTP ' + res.status + '）');
+return {sha: res.headers ? (res.headers.get('etag') || '') : ''};
+} catch(e){
+if (e instanceof TypeError) throw new Error('上传失败（WebDAV 跨域被浏览器拦截或网络不可达）');
+throw e;
+}
+}
+};
+}
+/* ---------- 口令获取 ---------- */
+function promptPassphrase(title){
+return new Promise(function(resolve){
+var done = false;
+function finish(v){ if (done) return; done = true; resolve(v); }
+openModal(title || '输入同步加密口令',
+'<div class="field"><label for="sync-pass-once">加密口令</label>' +
+'<input type="password" id="sync-pass-once" autocomplete="current-password" placeholder="输入你设定的同步加密口令">' +
+'<span class="muted small">口令仅在本次同步时在浏览器内存用于加解密，不会上传。</span></div>',
+function(){
+var v = String((document.getElementById('sync-pass-once') || {}).value || '');
+if (!v){ alert('请输入加密口令'); return false; }
+sessionPass = v;
+finish(v);
+}, '继续');
+modalReturn = function(){ finish(null); };
+var el = document.getElementById('sync-pass-once');
+if (el && el.focus){ try { el.focus({preventScroll:true}); } catch(e){} }
+});
+}
+async function resolvePassphrase(cfg){
+if (cfg.rememberPass && cfg.passphrase) return cfg.passphrase;
+if (sessionPass) return sessionPass;
+return await promptPassphrase('输入同步加密口令');
+}
+/* ---------- 数据页同步卡片渲染 ---------- */
+function renderCard(){
+var st = document.getElementById('sync-status');
+var badge = document.getElementById('sync-badge');
+var acts = document.getElementById('sync-actions');
+if (!st || !acts) return;
+var cfg = loadConfig();
+var ready = isConfigured(cfg);
+if (badge){
+badge.textContent = ready ? providerLabel(cfg.provider) : '未配置';
+badge.className = 'sync-badge' + (ready ? ' on' : '');
+}
+if (!ready){
+st.textContent = '账本先在手机本地 AES-256-GCM 加密，再上传到你自己的 GitHub 私有仓库（或 Gist / WebDAV），换机换浏览器也能安全同步与合账。';
+acts.innerHTML = '<button type="button" class="btn btn-primary" data-act="sync-config">配置云同步</button>';
+return;
+}
+var target = cfg.provider === 'github-repo' ? cfg.repo : (cfg.provider === 'github-gist' ? (cfg.gistId ? 'Gist ' + cfg.gistId.slice(0, 8) : '自动匹配 Gist') : '自定义 WebDAV');
+st.textContent = (cfg.lastSyncAt ? ('上次同步：' + fmtSyncTime(cfg.lastSyncAt)) : '已配置 · 尚未同步') + ' · ' + target;
+acts.innerHTML =
+'<button type="button" class="btn btn-primary sync-main-btn" data-act="sync-smart"' + (syncBusy ? ' disabled' : '') + '>' + (syncBusy ? '同步中…' : '一键同步') + '</button>' +
+'<button type="button" class="btn" data-act="sync-push"' + (syncBusy ? ' disabled' : '') + '>仅上传</button>' +
+'<button type="button" class="btn" data-act="sync-pull"' + (syncBusy ? ' disabled' : '') + '>仅拉取</button>' +
+'<button type="button" class="btn" data-act="sync-config"' + (syncBusy ? ' disabled' : '') + '>设置</button>';
+}
+/* ---------- 配置弹窗（含快捷复制/粘贴配置码，方便换机） ---------- */
+function openConfigModal(){
+var cfg = loadConfig();
+var body =
+'<div class="field"><label for="sc-provider">云端载体</label>' +
+'<select id="sc-provider">' +
+'<option value="github-repo"' + (cfg.provider === 'github-repo' ? ' selected' : '') + '>GitHub 私有仓库（推荐 · 双重私密）</option>' +
+'<option value="github-gist"' + (cfg.provider === 'github-gist' ? ' selected' : '') + '>GitHub 私有 Gist</option>' +
+'<option value="webdav"' + (cfg.provider === 'webdav' ? ' selected' : '') + '>自定义 WebDAV（需目标支持 CORS）</option>' +
+'</select></div>' +
+'<div id="sc-gh-repo-fields">' +
+'<div class="field"><label for="sc-repo">私有仓库（用户名/仓库名）</label>' +
+'<input id="sc-repo" type="text" autocomplete="off" spellcheck="false" placeholder="如：xiahezaixiamen/jizhang-vault" value="' + esc(cfg.repo) + '">' +
+'<span class="muted small">建议单独新建一个 Private 空仓库，不要使用源码仓库。</span></div>' +
+'</div>' +
+'<div id="sc-gh-gist-fields">' +
+'<div class="field"><label for="sc-gist">Gist ID（可选）</label>' +
+'<input id="sc-gist" type="text" autocomplete="off" spellcheck="false" placeholder="留空将自动查找或新建私有 Gist" value="' + esc(cfg.gistId) + '"></div>' +
+'</div>' +
+'<div id="sc-gh-common">' +
+'<div class="field"><label for="sc-path">云端文件名</label>' +
+'<input id="sc-path" type="text" autocomplete="off" spellcheck="false" value="' + esc(cfg.path || DEFAULT_FILE) + '"></div>' +
+'<div class="field"><label for="sc-token">GitHub Token</label>' +
+'<div class="sync-secret-row"><input id="sc-token" type="password" autocomplete="off" spellcheck="false" placeholder="github_pat_..." value="' + esc(cfg.token) + '">' +
+'<button type="button" class="btn btn-sm" id="sc-token-eye">显示</button></div>' +
+'<span class="muted small">仅保存在本机浏览器，绝不写入备份文件或上传他处。</span></div>' +
+'</div>' +
+'<div id="sc-webdav-fields">' +
+'<div class="field"><label for="sc-wurl">WebDAV 文件完整地址</label>' +
+'<input id="sc-wurl" type="url" autocomplete="off" spellcheck="false" placeholder="https://.../jizhang-sync.enc.json" value="' + esc(cfg.webdavUrl) + '">' +
+'<span class="muted small">浏览器直连要求服务端返回 CORS 跨域头（坚果云需通过个人代理转发）。</span></div>' +
+'<div class="grid two" style="gap:10px">' +
+'<div class="field"><label for="sc-wuser">用户名（可选）</label><input id="sc-wuser" type="text" autocomplete="off" value="' + esc(cfg.webdavUser) + '"></div>' +
+'<div class="field"><label for="sc-wpass">应用密码（可选）</label><input id="sc-wpass" type="password" autocomplete="off" value="' + esc(cfg.webdavPass) + '"></div>' +
+'</div>' +
+'</div>' +
+'<div class="field"><label for="sc-pass">本地加密口令（AES-256-GCM）</label>' +
+'<div class="sync-secret-row"><input id="sc-pass" type="password" autocomplete="off" placeholder="自设口令，换机拉取时需输入相同口令" value="' + esc(cfg.rememberPass ? cfg.passphrase : '') + '">' +
+'<button type="button" class="btn btn-sm" id="sc-pass-eye">显示</button></div></div>' +
+'<label class="sync-check"><input type="checkbox" id="sc-rem"' + (cfg.rememberPass ? ' checked' : '') + '><span>在本机记住加密口令（方便一键同步；取消则每次同步临时输入）</span></label>' +
+'<div class="sync-transfer-bar">' +
+'<button type="button" class="btn btn-sm" id="sc-copy-cfg">复制配置（换机用）</button>' +
+'<button type="button" class="btn btn-sm" id="sc-paste-cfg">粘贴导入配置</button>' +
+'</div>';
+openModal('配置云端加密同步', body, async function(){
+var next = Object.assign(loadConfig(), {
+provider: (document.getElementById('sc-provider') || {}).value || 'github-repo',
+repo: String((document.getElementById('sc-repo') || {}).value || '').trim(),
+gistId: String((document.getElementById('sc-gist') || {}).value || '').trim(),
+path: String((document.getElementById('sc-path') || {}).value || DEFAULT_FILE).trim() || DEFAULT_FILE,
+token: String((document.getElementById('sc-token') || {}).value || '').trim(),
+webdavUrl: String((document.getElementById('sc-wurl') || {}).value || '').trim(),
+webdavUser: String((document.getElementById('sc-wuser') || {}).value || '').trim(),
+webdavPass: String((document.getElementById('sc-wpass') || {}).value || ''),
+passphrase: String((document.getElementById('sc-pass') || {}).value || ''),
+rememberPass: !!(document.getElementById('sc-rem') || {}).checked
+});
+if (next.rememberPass && !next.passphrase){
+alert('请填写加密口令（或取消勾选“记住口令”改为每次输入）');
+return false;
+}
+try {
+var adapter = getAdapter(next);
+var chk = await adapter.test();
+if (next.provider === 'github-repo' && !chk.isPrivate){
+var go = await askConfirm(
+'检测到仓库「' + next.repo + '」是公开仓库（Public）！虽然账本在本地做了 AES-256 加密，仍强烈建议在 GitHub 将其改为 Private 私有仓库。确定继续使用吗？',
+{title: '公开仓库提醒', okLabel: '仍要保存', danger: true}
+);
+if (!go) return false;
+}
+if (next.passphrase && !next.rememberPass) sessionPass = next.passphrase;
+saveConfig(next);
+renderCard();
+alert.success('云同步连通测试通过，配置已保存！现在可以点击「一键同步」。');
+} catch(e){
+alert.error(e.message || '连通测试失败');
+return false;
+}
+}, '测试并保存');
+if (isConfigured(cfg)){
+setModalDelete('清除配置', async function(){
+if (!(await askConfirm('仅清除本机保存的云同步配置与 Token，云端密文与本机账本均不受影响。',
+{title: '清除云同步配置', okLabel: '确认清除', danger: true}))) return;
+clearConfig();
+renderCard();
+closeModal();
+alert.success('已清除本机云同步配置。');
+});
+}
+function syncVisibility(){
+var p = (document.getElementById('sc-provider') || {}).value || 'github-repo';
+var show = function(id, on){ var el = document.getElementById(id); if (el) el.style.display = on ? '' : 'none'; };
+show('sc-gh-repo-fields', p === 'github-repo');
+show('sc-gh-gist-fields', p === 'github-gist');
+show('sc-gh-common', p !== 'webdav');
+show('sc-webdav-fields', p === 'webdav');
+}
+var sel = document.getElementById('sc-provider');
+if (sel) sel.addEventListener('change', syncVisibility);
+syncVisibility();
+function bindEye(btnId, inputId){
+var b = document.getElementById(btnId), inp = document.getElementById(inputId);
+if (!b || !inp) return;
+b.addEventListener('click', function(){
+var show = inp.type === 'password';
+inp.type = show ? 'text' : 'password';
+b.textContent = show ? '隐藏' : '显示';
+});
+}
+bindEye('sc-token-eye', 'sc-token');
+bindEye('sc-pass-eye', 'sc-pass');
+var copyBtn = document.getElementById('sc-copy-cfg');
+if (copyBtn){
+copyBtn.addEventListener('click', async function(){
+var pkg = {
+jizhangSyncCfg: 1,
+provider: (document.getElementById('sc-provider') || {}).value || 'github-repo',
+repo: String((document.getElementById('sc-repo') || {}).value || '').trim(),
+gistId: String((document.getElementById('sc-gist') || {}).value || '').trim(),
+path: String((document.getElementById('sc-path') || {}).value || DEFAULT_FILE).trim(),
+token: String((document.getElementById('sc-token') || {}).value || '').trim(),
+webdavUrl: String((document.getElementById('sc-wurl') || {}).value || '').trim(),
+webdavUser: String((document.getElementById('sc-wuser') || {}).value || '').trim(),
+webdavPass: String((document.getElementById('sc-wpass') || {}).value || '')
+};
+var code = 'JZSYNC:' + utf8ToB64(JSON.stringify(pkg));
+try {
+if (navigator.clipboard && navigator.clipboard.writeText){
+await navigator.clipboard.writeText(code);
+alert.success('已复制同步配置码（不含加密口令），到新手机粘贴后补填口令即可。');
+} else {
+alert(code);
+}
+} catch(e){ alert(code); }
+});
+}
+var pasteBtn = document.getElementById('sc-paste-cfg');
+if (pasteBtn){
+pasteBtn.addEventListener('click', async function(){
+var text = '';
+try {
+if (navigator.clipboard && navigator.clipboard.readText) text = await navigator.clipboard.readText();
+} catch(e){}
+if (!text && typeof prompt === 'function') text = prompt('请粘贴从旧手机复制的 JZSYNC:... 配置码：') || '';
+text = String(text || '').trim();
+if (!text) return;
+try {
+var raw = text.indexOf('JZSYNC:') === 0 ? b64ToUtf8(text.slice(7)) : text;
+var obj = JSON.parse(raw);
+if (!obj || !obj.jizhangSyncCfg) throw new Error('格式无效');
+var setV = function(id, v){ var el = document.getElementById(id); if (el && v != null) el.value = String(v); };
+setV('sc-provider', obj.provider || 'github-repo');
+setV('sc-repo', obj.repo || '');
+setV('sc-gist', obj.gistId || '');
+setV('sc-path', obj.path || DEFAULT_FILE);
+setV('sc-token', obj.token || '');
+setV('sc-wurl', obj.webdavUrl || '');
+setV('sc-wuser', obj.webdavUser || '');
+setV('sc-wpass', obj.webdavPass || '');
+syncVisibility();
+alert.success('配置已填入，请补填加密口令后点「测试并保存」。');
+} catch(e){
+alert.error('无法识别配置码，请确认完整复制了 JZSYNC:... 文本。');
+}
+});
+}
+}
+function openMergeReviewModal(opts){
+var sourceLabel = opts.sourceLabel || '导入';
+var diff = diffSnapshots(opts.localData, opts.remoteData, {
+useTombstones: !!opts.useTombstones,
+localTombstones: opts.localTombstones,
+remoteTombstones: opts.remoteTombstones
+});
+var mode = 'merge';
+var choices = {};
+diff.conflicts.forEach(function(c){ choices[c.uid] = c.defaultChoice || 'local'; });
+function statsHtml(){
+var s = diff.summary;
+var pills = [];
+if (s.addAccounts) pills.push('<span class="merge-stat add">+' + s.addAccounts + ' 账户</span>');
+if (s.addTxs) pills.push('<span class="merge-stat add">+' + s.addTxs + ' 流水</span>');
+if (s.addRules) pills.push('<span class="merge-stat add">+' + s.addRules + ' 规则版本</span>');
+if (s.addExtras) pills.push('<span class="merge-stat add">+' + s.addExtras + ' 心愿/快捷</span>');
+if (s.addSkips) pills.push('<span class="merge-stat add">+' + s.addSkips + ' 跳过</span>');
+if (opts.showLocalPush && diff.totalLocalOnly > 0){
+pills.push('<span class="merge-stat push">本机待上传 ' + diff.totalLocalOnly + ' 项</span>');
+}
+pills.push('<span class="merge-stat same">相同跳过 ' + s.sameCount + ' 项</span>');
+if (diff.conflicts.length){
+pills.push('<span class="merge-stat warn">待确认冲突 ' + diff.conflicts.length + ' 项</span>');
+}
+return '<div class="merge-stats">' + pills.join('') + '</div>';
+}
+function conflictsHtml(){
+if (!diff.conflicts.length){
+return '<div class="merge-clean">没有字段冲突，可直接安全合账。</div>';
+}
+var batch =
+'<div class="merge-batch">' +
+'<span class="muted small">共 ' + diff.conflicts.length + ' 项差异，请确认保留哪一端：</span>' +
+'<div class="merge-batch-btns">' +
+'<button type="button" class="btn btn-sm" data-merge-all="local">全留本机</button>' +
+'<button type="button" class="btn btn-sm" data-merge-all="remote">全用' + esc(sourceLabel) + '</button>' +
+'</div>' +
+'</div>';
+var cards = diff.conflicts.map(function(c){
+var pick = choices[c.uid];
+return '<div class="merge-card" data-uid="' + esc(c.uid) + '">' +
+'<div class="merge-card-head">' +
+'<b class="merge-card-title">' + esc(c.title) + '</b>' +
+'<span class="merge-diff-tag">' + esc(c.diffFields.join(' / ')) + '</span>' +
+'</div>' +
+'<div class="merge-sides">' +
+'<button type="button" class="merge-side' + (pick === 'local' ? ' on' : '') + '" data-pick="local" data-uid="' + esc(c.uid) + '">' +
+'<span class="merge-side-lab">本机' + (pick === 'local' ? ' ✓' : '') + '</span>' +
+'<span class="merge-side-val">' + esc(c.localSummary) + '</span>' +
+'</button>' +
+'<button type="button" class="merge-side' + (pick === 'remote' ? ' on' : '') + '" data-pick="remote" data-uid="' + esc(c.uid) + '">' +
+'<span class="merge-side-lab">' + esc(sourceLabel) + (pick === 'remote' ? ' ✓' : '') + '</span>' +
+'<span class="merge-side-val">' + esc(c.remoteSummary) + '</span>' +
+'</button>' +
+'</div>' +
+'</div>';
+}).join('');
+return batch + '<div class="merge-list">' + cards + '</div>';
+}
+function overwriteHtml(){
+var records = opts.remoteData.transactions || opts.remoteData.expenses || [];
+var desc = opts.remoteData.transactions ? '流水' : '历史支出';
+var rSettings = opts.remoteSettings || [];
+return '<div class="merge-overwrite-box">' +
+'<p style="margin:0 0 8px"><b>整本覆盖恢复</b></p>' +
+'<p class="muted small" style="margin:0;line-height:1.65">这份数据含 ' + (opts.remoteData.accounts || []).length + ' 个账户、' +
+records.length + ' 笔' + desc + '。将<b>完全替换</b>本机现有账户、流水、定投和固定支出规则。' +
+(rSettings.length ? '同时恢复：' + rSettings.map(function(s){ return s.label; }).join('、') + '。' : '') +
+'</p></div>';
+}
+var modeTabs = opts.allowOverwrite
+? '<div class="seg switch-track merge-mode-seg" role="group" style="--segments:2;margin-bottom:10px">' +
+'<button type="button" class="on" data-merge-mode="merge">合并导入（推荐）</button>' +
+'<button type="button" data-merge-mode="overwrite">覆盖恢复</button>' +
+'</div>'
+: '';
+var body = '<div id="merge-wrap">' + modeTabs +
+'<div id="merge-pane">' + statsHtml() + conflictsHtml() + '</div>' +
+(opts.allowOverwrite ? '<div id="overwrite-pane" style="display:none">' + overwriteHtml() + '</div>' : '') +
+'</div>';
+openModal(opts.title || '合并预览', body, async function(){
+if (mode === 'overwrite'){
+return await opts.onConfirm('overwrite', choices, null);
+}
+var merged = buildMergedSnapshot(opts.localData, opts.remoteData, choices, {
+useTombstones: !!opts.useTombstones,
+localTombstones: opts.localTombstones,
+remoteTombstones: opts.remoteTombstones
+});
+return await opts.onConfirm('merge', choices, merged);
+}, opts.okLabel || '确认合并');
+var wrap = document.getElementById('merge-wrap');
+var okBtn = document.getElementById('modal-ok');
+function refreshMergeView(){
+var mp = document.getElementById('merge-pane');
+var op = document.getElementById('overwrite-pane');
+if (mp) mp.style.display = mode === 'merge' ? '' : 'none';
+if (op) op.style.display = mode === 'overwrite' ? '' : 'none';
+if (mp && mode === 'merge') mp.innerHTML = statsHtml() + conflictsHtml();
+if (okBtn){
+okBtn.textContent = mode === 'overwrite' ? '确认覆盖恢复' : (opts.okLabel || '确认合并');
+okBtn.className = 'btn ' + (mode === 'overwrite' ? 'btn-danger' : 'btn-primary');
+}
+}
+if (wrap && wrap.addEventListener){
+wrap.addEventListener('click', function(e){
+var t = e.target && e.target.closest ? e.target : null;
+if (!t) return;
+var mb = t.closest('[data-merge-mode]');
+if (mb){
+mode = mb.getAttribute('data-merge-mode') === 'overwrite' ? 'overwrite' : 'merge';
+Array.prototype.forEach.call(wrap.querySelectorAll('[data-merge-mode]'), function(b){
+b.classList.toggle('on', b === mb);
+});
+refreshMergeView();
+return;
+}
+var ab = t.closest('[data-merge-all]');
+if (ab){
+var side = ab.getAttribute('data-merge-all') === 'remote' ? 'remote' : 'local';
+diff.conflicts.forEach(function(c){ choices[c.uid] = side; });
+refreshMergeView();
+return;
+}
+var sb = t.closest('[data-pick][data-uid]');
+if (sb){
+choices[sb.getAttribute('data-uid')] = sb.getAttribute('data-pick') === 'remote' ? 'remote' : 'local';
+refreshMergeView();
+}
+});
+}
+}
+function openLocalImportModal(remoteData, remoteSettings){
+var isLegacy = !Array.isArray(remoteData.transactions);
+if (isLegacy){
+var records = remoteData.expenses || [];
+askConfirm('这份旧版快照备份含 ' + remoteData.accounts.length + ' 个账户、' + records.length + ' 笔历史支出，仅支持覆盖导入。确定继续？',
+{title: '导入旧版备份', okLabel: '覆盖导入', danger: true}).then(async function(ok){
+if (!ok) return;
+try {
+var res = await restoreBackup(remoteData, remoteSettings);
+await applyRestoredUi(remoteData);
+alert.success('导入完成：' + res.accounts + ' 个账户、' + res.transactions + ' 条流水。');
+} catch(e){ alert.error('导入失败：' + (e.message || '导入出错')); }
+});
+return;
+}
+var localData = buildBackupPayload().data;
+openMergeReviewModal({
+title: '导入备份（支持合账）',
+sourceLabel: '备份文件',
+localData: localData,
+remoteData: remoteData,
+remoteSettings: remoteSettings,
+allowOverwrite: true,
+useTombstones: false,
+okLabel: '确认合并导入',
+onConfirm: async function(mode, choices, merged){
+try {
+var res;
+if (mode === 'overwrite'){
+res = await restoreBackup(remoteData, remoteSettings);
+await applyRestoredUi(remoteData);
+alert.success('覆盖导入完成：' + res.accounts + ' 个账户、' + res.transactions + ' 条流水。');
+} else {
+res = await restoreBackup(merged.data, merged.settings);
+await applyRestoredUi(merged.data);
+alert.success('合并导入完成：共 ' + res.accounts + ' 个账户、' + res.transactions + ' 条流水。');
+}
+} catch(e){
+alert.error('导入失败：' + (e.message || '写入出错'));
+return false;
+}
+}
+});
+}
+function buildCloudEnvelopeObject(dataObj, tombstones){
+return {
+version: 6,
+exported_at: new Date().toISOString(),
+data: dataObj,
+syncMeta: {tombstones: tombstones || {}}
+};
+}
+function finishSyncMeta(cfg, pushRes){
+var next = Object.assign({}, cfg, {
+lastSyncAt: new Date().toISOString(),
+lastSha: (pushRes && pushRes.sha) || cfg.lastSha || ''
+});
+if (pushRes && pushRes.gistId) next.gistId = pushRes.gistId;
+saveConfig(next);
+if (typeof markBackedUp === 'function') markBackedUp();
+if (typeof renderBackupBar === 'function') renderBackupBar();
+if (typeof renderBackupStatus === 'function') renderBackupStatus();
+renderCard();
+}
+async function smartSync(){
+if (syncBusy) return;
+var cfg = loadConfig();
+if (!isConfigured(cfg)){ openConfigModal(); return; }
+var pass = await resolvePassphrase(cfg);
+if (!pass) return;
+syncBusy = true;
+renderCard();
+try {
+var adapter = getAdapter(cfg);
+var pulled = await adapter.pull();
+if (pulled.gistId && !cfg.gistId){
+cfg.gistId = pulled.gistId;
+saveConfig(cfg);
+}
+var localData = buildBackupPayload().data;
+var localTombs = loadTombstones();
+if (!pulled.exists){
+var cipherText = await encryptPayload(buildCloudEnvelopeObject(localData, localTombs), pass);
+var pushed = await adapter.push(cipherText, '');
+finishSyncMeta(cfg, pushed);
+alert.success('首次云端加密上传完成！换新机填入相同配置与口令即可还原。');
+return;
+}
+var dec = await decryptPayload(pulled.text, pass);
+var remoteData = readBackup(dec.payload);
+var remoteSettings = backupSettings(remoteData);
+var remoteTombs = (dec.payload && dec.payload.syncMeta && dec.payload.syncMeta.tombstones) || {};
+var diff = diffSnapshots(localData, remoteData, {
+useTombstones: true,
+localTombstones: localTombs,
+remoteTombstones: remoteTombs
+});
+if (diff.isIdentical){
+finishSyncMeta(cfg, {sha: pulled.sha, gistId: pulled.gistId});
+alert.success('云端与本机账本完全一致，无需同步。');
+return;
+}
+if (diff.totalRemoteNew === 0 && diff.conflicts.length === 0 && diff.totalLocalOnly > 0){
+var mergedTombs = saveTombstones(mergeTombstones(localTombs, remoteTombs));
+var ct = await encryptPayload(buildCloudEnvelopeObject(localData, mergedTombs), pass);
+var pushRes = await adapter.push(ct, pulled.sha);
+finishSyncMeta(cfg, pushRes);
+alert.success('同步完成：已将本机 ' + diff.totalLocalOnly + ' 项新增加密推送到云端。');
+return;
+}
+syncBusy = false;
+renderCard();
+openMergeReviewModal({
+title: '云端同步合账预览',
+sourceLabel: '云端',
+localData: localData,
+remoteData: remoteData,
+remoteSettings: remoteSettings,
+allowOverwrite: false,
+showLocalPush: true,
+useTombstones: true,
+localTombstones: localTombs,
+remoteTombstones: remoteTombs,
+okLabel: '确认合并并同步',
+onConfirm: async function(mode, choices, merged){
+syncBusy = true;
+renderCard();
+try {
+if (merged.needsLocalWrite){
+await restoreBackup(merged.data, merged.settings);
+await applyRestoredUi(merged.data);
+}
+var rawTombs = mergeTombstones(localTombs, remoteTombs);
+merged.diff.conflicts.forEach(function(c){
+var pick = choices[c.uid] || c.defaultChoice;
+if ((c.mode === 'local-deleted' && pick === 'remote') ||
+(c.mode === 'remote-deleted' && pick === 'local')){
+delete rawTombs[c.uid];
+}
+});
+var finalTombs = saveTombstones(rawTombs);
+var pushSha = pulled.sha;
+if (merged.needsRemotePush || merged.diff.conflicts.length > 0){
+var ct2 = await encryptPayload(buildCloudEnvelopeObject(merged.data, finalTombs), pass);
+var pr2 = await adapter.push(ct2, pulled.sha);
+pushSha = pr2.sha;
+}
+finishSyncMeta(cfg, {sha: pushSha, gistId: pulled.gistId});
+alert.success('云端加密同步完成：当前共 ' + merged.data.accounts.length + ' 个账户、' + merged.data.transactions.length + ' 条流水。');
+} catch(e){
+alert.error('同步失败：' + (e.message || '请稍后重试'));
+return false;
+} finally {
+syncBusy = false;
+renderCard();
+}
+}
+});
+} catch(e){
+alert.error(e.message || '同步失败');
+} finally {
+syncBusy = false;
+renderCard();
+}
+}
+async function pushOnly(){
+if (syncBusy) return;
+var cfg = loadConfig();
+if (!isConfigured(cfg)){ openConfigModal(); return; }
+if (!(await askConfirm('将使用本机当前账本直接加密覆盖云端密文，确定继续？',
+{title: '仅上传到云端', okLabel: '加密上传', danger: false}))) return;
+var pass = await resolvePassphrase(cfg);
+if (!pass) return;
+syncBusy = true;
+renderCard();
+try {
+var adapter = getAdapter(cfg);
+var existing = await adapter.pull();
+if (existing.gistId && !cfg.gistId){ cfg.gistId = existing.gistId; saveConfig(cfg); }
+var localData = buildBackupPayload().data;
+var ct = await encryptPayload(buildCloudEnvelopeObject(localData, loadTombstones()), pass);
+var pushed = await adapter.push(ct, existing.exists ? existing.sha : '');
+finishSyncMeta(cfg, pushed);
+alert.success('已将本机账本加密上传至' + adapter.label + '。');
+} catch(e){
+alert.error(e.message || '上传失败');
+} finally {
+syncBusy = false;
+renderCard();
+}
+}
+async function pullOnly(){
+if (syncBusy) return;
+var cfg = loadConfig();
+if (!isConfigured(cfg)){ openConfigModal(); return; }
+var pass = await resolvePassphrase(cfg);
+if (!pass) return;
+syncBusy = true;
+renderCard();
+try {
+var adapter = getAdapter(cfg);
+var pulled = await adapter.pull();
+if (!pulled.exists){
+alert('云端还没有同步文件，请先点击「一键同步」或「仅上传」。');
+return;
+}
+var dec = await decryptPayload(pulled.text, pass);
+var remoteData = readBackup(dec.payload);
+var remoteSettings = backupSettings(remoteData);
+var localData = buildBackupPayload().data;
+syncBusy = false;
+renderCard();
+openMergeReviewModal({
+title: '从云端拉取还原',
+sourceLabel: '云端',
+localData: localData,
+remoteData: remoteData,
+remoteSettings: remoteSettings,
+allowOverwrite: true,
+useTombstones: false,
+okLabel: '确认合并到本机',
+onConfirm: async function(mode, choices, merged){
+try {
+var res;
+if (mode === 'overwrite'){
+res = await restoreBackup(remoteData, remoteSettings);
+await applyRestoredUi(remoteData);
+finishSyncMeta(cfg, {sha: pulled.sha, gistId: pulled.gistId});
+alert.success('已从云端覆盖恢复：' + res.accounts + ' 个账户、' + res.transactions + ' 条流水。');
+} else {
+res = await restoreBackup(merged.data, merged.settings);
+await applyRestoredUi(merged.data);
+finishSyncMeta(cfg, {sha: pulled.sha, gistId: pulled.gistId});
+alert.success('已从云端合并还原：共 ' + res.accounts + ' 个账户、' + res.transactions + ' 条流水。');
+}
+} catch(e){
+alert.error('拉取恢复失败：' + (e.message || '写入出错'));
+return false;
+}
+}
+});
+} catch(e){
+alert.error(e.message || '拉取失败');
+} finally {
+syncBusy = false;
+renderCard();
+}
+}
+if (typeof ACTIONS !== 'undefined'){
+ACTIONS['sync-config'] = openConfigModal;
+ACTIONS['sync-smart'] = smartSync;
+ACTIONS['sync-push'] = pushOnly;
+ACTIONS['sync-pull'] = pullOnly;
+}
+renderCard();
+return {
+CFG_KEY: CFG_KEY,
+TOMB_KEY: TOMB_KEY,
+loadConfig: loadConfig,
+saveConfig: saveConfig,
+clearConfig: clearConfig,
+isConfigured: isConfigured,
+loadTombstones: loadTombstones,
+recordTombstone: recordTombstone,
+encryptPayload: encryptPayload,
+decryptPayload: decryptPayload,
+diffSnapshots: diffSnapshots,
+buildMergedSnapshot: buildMergedSnapshot,
+getAdapter: getAdapter,
+renderCard: renderCard,
+openConfigModal: openConfigModal,
+openMergeReviewModal: openMergeReviewModal,
+openLocalImportModal: openLocalImportModal,
+smartSync: smartSync,
+pushOnly: pushOnly,
+pullOnly: pullOnly
+};
 })();
