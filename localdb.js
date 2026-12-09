@@ -23,6 +23,7 @@
   var WEALTH_TYPE = 'bankwealth';
   var TX_TYPES = { expense: 1, income: 1, transfer: 1, adjust: 1 };
   var FIXED_CATS = { '餐饮': 1, '交通': 1, '购物': 1, '居住': 1, '娱乐': 1, '医疗': 1, '教育': 1, '通讯': 1, '人情': 1, '其他': 1 };
+  var RULE_CYCLES = { daily: 1, weekday: 1, weekly: 1, monthly: 1, quarterly: 1, yearly: 1 };
   var MAX_DAYS = 20000;
 
   /* ---------- 基础工具 ---------- */
@@ -178,11 +179,21 @@
     return first;
   }
 
+  function normCycle(cfg) {
+    var c = clip(cfg.cycle, 16);
+    if (RULE_CYCLES[c]) return c;
+    if (+cfg.monthlyDay || 0) return 'monthly';
+    return cfg.weekdaysOnly ? 'weekday' : 'daily';
+  }
+
   function appendVersions(out, versions, asOf, build) {
     if (!versions.length) return;
     var end = dayNum(asOf);
-    var windowStart = Math.max(dayNum(versions[0].effectiveFrom), end - MAX_DAYS);
-    if (!isFinite(windowStart) || !isFinite(end) || windowStart > end) return;
+    var anchor = dayNum(versions[0].effectiveFrom);
+    var windowStart = Math.max(anchor, end - MAX_DAYS);
+    if (!isFinite(anchor) || !isFinite(windowStart) || !isFinite(end) || anchor > end || windowStart > end) return;
+    var anchorDate = new Date(anchor * 86400000);
+    var anchorY = anchorDate.getUTCFullYear(), anchorM = anchorDate.getUTCMonth(), anchorD = anchorDate.getUTCDate();
     var starts = versions.map(function (v) { return versionStart(v.effectiveFrom, windowStart, end + 1); });
     starts.push(end + 1);
     versions.forEach(function (cfg, i) {
@@ -193,19 +204,54 @@
         var item = build(cfg, numDay(day));
         if (item) out.push(item);
       }
-      var monthlyDay = +cfg.monthlyDay || 0;
-      if (monthlyDay) {
+      var cyc = normCycle(cfg);
+      if (cyc === 'weekly') {
+        var rem = ((first - anchor) % 7 + 7) % 7;
+        var due = rem === 0 ? first : first + (7 - rem);
+        while (due < stop) {
+          append(due);
+          due += 7;
+        }
+      } else if (cyc === 'monthly') {
+        var dayOfMonth = (+cfg.monthlyDay || 0) || anchorD;
         while (first < stop) {
           var day = new Date(first * 86400000);
           var monthStart = first - day.getUTCDate() + 1;
           var nextMonth = Date.UTC(day.getUTCFullYear(), day.getUTCMonth() + 1, 1) / 86400000;
-          var due = Math.min(monthStart + monthlyDay - 1, nextMonth - 1);
-          if (first <= due && due < stop) append(due);
+          var dueM = Math.min(monthStart + dayOfMonth - 1, nextMonth - 1);
+          if (first <= dueM && dueM < stop) append(dueM);
           first = nextMonth;
+        }
+      } else if (cyc === 'quarterly') {
+        var qDay = (+cfg.monthlyDay || 0) || anchorD;
+        var anchorM0 = anchorY * 12 + anchorM;
+        var firstD = new Date(first * 86400000);
+        var firstM0 = firstD.getUTCFullYear() * 12 + firstD.getUTCMonth();
+        var k = Math.max(0, Math.floor((firstM0 - anchorM0) / 3) * 3);
+        while (true) {
+          var m0 = anchorM0 + k, y = Math.floor(m0 / 12), m = m0 % 12;
+          var ms = Date.UTC(y, m, 1) / 86400000;
+          if (ms >= stop) break;
+          var dim = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+          var dueQ = ms + Math.min(qDay, dim) - 1;
+          if (first <= dueQ && dueQ < stop) append(dueQ);
+          k += 3;
+        }
+      } else if (cyc === 'yearly') {
+        var yDay = (+cfg.monthlyDay || 0) || anchorD;
+        var firstYD = new Date(first * 86400000);
+        var yy = Math.max(anchorY, firstYD.getUTCFullYear());
+        while (true) {
+          var msY = Date.UTC(yy, anchorM, 1) / 86400000;
+          if (msY >= stop) break;
+          var dimY = new Date(Date.UTC(yy, anchorM + 1, 0)).getUTCDate();
+          var dueY = msY + Math.min(yDay, dimY) - 1;
+          if (first <= dueY && dueY < stop) append(dueY);
+          yy += 1;
         }
       } else {
         for (var n = first; n < stop; n++) {
-          if (cfg.weekdaysOnly) {
+          if (cyc === 'weekday') {
             var wd = weekdayOf(n);
             if (wd === 0 || wd === 6) continue;
           }
@@ -218,15 +264,32 @@
   function buildAuto(dcaVersions, fixedVersions, accounts, asOf, skips) {
     var valid = {};
     accounts.forEach(function (a) { valid[a.id] = 1; });
+    var dcaDefaultNotes = { weekly: '每周定投', monthly: '每月定投', quarterly: '每季定投', yearly: '每年定投' };
+    var fixedDefaultNotes = { weekly: '每周固定支出', monthly: '每月固定支出', quarterly: '每季固定支出', yearly: '每年固定支出' };
 
     var txs = [];
-    appendVersions(txs, dcaVersions, asOf, function (cur, iso) {
-      if (!valid[cur.fromId] || !valid[cur.toId] || cur.fromId === cur.toId) return null;
-      return {
-        date: iso, type: 'transfer', accountId: cur.fromId, toAccountId: cur.toId,
-        category: '', amount: cur.amount, note: '每日定投', auto: true, autoKind: 'dca',
-        ruleId: 'dca'   /* 定投只有一条版本链，固定 ruleId 用于按天排除单笔 */
-      };
+    var dcaGroups = {}, dcaOrder = [];
+    dcaVersions.forEach(function (v) {
+      var rid = v.ruleId || 'dca';
+      if (!dcaGroups[rid]) { dcaGroups[rid] = []; dcaOrder.push(rid); }
+      dcaGroups[rid].push(v);
+    });
+    dcaOrder.sort();
+    dcaOrder.forEach(function (rid) {
+      var vs = dcaGroups[rid].slice().sort(function (a, b) {
+        if (a.effectiveFrom !== b.effectiveFrom) return a.effectiveFrom < b.effectiveFrom ? -1 : 1;
+        return (a.id || 0) - (b.id || 0);
+      });
+      appendVersions(txs, vs, asOf, function (cur, iso) {
+        if (!valid[cur.fromId] || !valid[cur.toId] || cur.fromId === cur.toId) return null;
+        var cyc = normCycle(cur);
+        var note = clip(cur.note, 40) || dcaDefaultNotes[cyc] || '每日定投';
+        return {
+          date: iso, type: 'transfer', accountId: cur.fromId, toAccountId: cur.toId,
+          category: '', amount: cur.amount, note: note, auto: true, autoKind: 'dca',
+          ruleId: rid
+        };
+      });
     });
 
     var groups = {}, order = [];
@@ -243,10 +306,12 @@
       });
       appendVersions(txs, vs, asOf, function (cur, iso) {
         if (!valid[cur.accountId]) return null;
+        var cyc = normCycle(cur);
+        var note = clip(cur.note, 40) || fixedDefaultNotes[cyc] || '每日固定支出';
         return {
           date: iso, type: 'expense', accountId: cur.accountId, toAccountId: '',
           category: cur.category, amount: cur.amount,
-          note: cur.monthlyDay ? '每月固定支出' : '每日固定支出',
+          note: note,
           auto: true, autoKind: 'fixed', ruleId: rid,
           reimbursable: !!cur.reimbursable
         };
@@ -282,11 +347,23 @@
         if (a.date !== b.date) return a.date < b.date ? -1 : 1;
         return (a._seq || 0) - (b._seq || 0);
       });
+      r[2].forEach(function (v) {
+        if (!v.ruleId) v.ruleId = 'dca';
+        v.monthlyDay = +v.monthlyDay || 0;
+        v.cycle = v.cycle || '';
+        v.note = v.note || '';
+      });
       var dca = r[2].sort(function (a, b) {
+        if (a.ruleId !== b.ruleId) return a.ruleId < b.ruleId ? -1 : 1;
         if (a.effectiveFrom !== b.effectiveFrom) return a.effectiveFrom < b.effectiveFrom ? -1 : 1;
         return a.id - b.id;
       });
-      r[3].forEach(function (v) { if (!v.ruleId) v.ruleId = 'default'; });
+      r[3].forEach(function (v) {
+        if (!v.ruleId) v.ruleId = 'default';
+        v.monthlyDay = +v.monthlyDay || 0;
+        v.cycle = v.cycle || '';
+        v.note = v.note || '';
+      });
       var fixed = r[3].sort(function (a, b) {
         if (a.ruleId !== b.ruleId) return a.ruleId < b.ruleId ? -1 : 1;
         if (a.effectiveFrom !== b.effectiveFrom) return a.effectiveFrom < b.effectiveFrom ? -1 : 1;
@@ -404,13 +481,15 @@
           ops.push({ op: 'put', store: 'accounts', value: Object.assign({}, a, { parentAccountId: '' }) });
         }
       });
-      /* 定投只有一条版本链：任一版本引用了该账户，整条链连同排除记录一起删 */
-      if (dca.some(function (v) { return v.fromId === aid || v.toId === aid; })) {
-        dca.forEach(function (v) { ops.push({ op: 'del', store: 'dca', key: v.id }); });
-        skips.forEach(function (s) {
-          if ((s.ruleId || 'default') === 'dca') ops.push({ op: 'del', store: 'skips', key: s.k });
-        });
-      }
+      /* 多条定投按规则：哪条引用了该账户就整条删 */
+      var deadDca = {};
+      dca.forEach(function (v) { if (v.fromId === aid || v.toId === aid) deadDca[v.ruleId || 'dca'] = 1; });
+      dca.forEach(function (v) {
+        if (deadDca[v.ruleId || 'dca']) ops.push({ op: 'del', store: 'dca', key: v.id });
+      });
+      skips.forEach(function (s) {
+        if (deadDca[s.ruleId || 'default']) ops.push({ op: 'del', store: 'skips', key: s.k });
+      });
       /* 固定支出按规则：哪条规则引用了该账户就整条删，避免留下悬空配置 */
       var dead = {};
       fixed.forEach(function (v) { if (v.accountId === aid) dead[v.ruleId || 'default'] = 1; });
@@ -595,7 +674,14 @@
     var tid = clip(d.toId || d.to_id, 40);
     if (!fid || !tid || fid === tid) throw new Error('请选择不同的扣款账户与转入账户');
     var enabled = d.enabled !== false;
-    var weekdays = d.weekdaysOnly !== undefined ? !!d.weekdaysOnly : (d.weekdays_only !== false);
+    var cycle = clip(d.cycle, 16);
+    if (cycle && !RULE_CYCLES[cycle]) throw new Error('定投周期无效');
+    var weekdays = cycle ? (cycle === 'weekday') : (d.weekdaysOnly !== undefined ? !!d.weekdaysOnly : (d.weekdays_only !== false));
+    var monthlyDay = Math.floor(Number(d.monthlyDay || d.monthly_day || 0));
+    if (!isFinite(monthlyDay) || monthlyDay < 0 || monthlyDay > 31) throw new Error('扣款日应为 1-31');
+    var note = clip(d.note, 40);
+    var rid = clip(d.ruleId || d.rule_id, 40);
+    var isPeriodic = (cycle === 'weekly' || cycle === 'monthly' || cycle === 'quarterly' || cycle === 'yearly') || monthlyDay > 0;
 
     return Promise.all([readAll('accounts'), readAll('dca')]).then(function (r) {
       var accounts = r[0], versions = r[1];
@@ -604,29 +690,62 @@
       if (!DAILY_TYPES[types[fid]]) throw new Error('扣款账户需为「活期」或「银行卡」');
       if (!HOLD_TYPES[types[tid]]) throw new Error('转入账户需为长期持有类（定期/股票/基金/其他）');
 
+      versions.forEach(function (v) { if (!v.ruleId) v.ruleId = 'dca'; });
       versions.sort(function (a, b) {
         if (a.effectiveFrom !== b.effectiveFrom) return a.effectiveFrom < b.effectiveFrom ? -1 : 1;
         return a.id - b.id;
       });
 
-      var eff, same = null;
-      if (!versions.length) {
+      var eff, same = null, exists = false, i;
+      if (rid) {
+        var firstEff = null, firstMd = 0;
+        for (i = 0; i < versions.length; i++) {
+          if (versions[i].ruleId === rid) {
+            exists = true;
+            if (firstEff === null || versions[i].effectiveFrom < firstEff) {
+              firstEff = versions[i].effectiveFrom;
+              firstMd = +versions[i].monthlyDay || 0;
+            }
+          }
+        }
+        if (!exists) throw new Error('定投规则不存在或已被删除');
+        eff = todayStr();
+        if (firstEff && firstEff > eff) eff = firstEff;
+        if ((cycle === 'monthly' || cycle === 'quarterly' || cycle === 'yearly') && monthlyDay === 0) {
+          monthlyDay = firstMd || +eff.slice(8, 10);
+        }
+      } else if (!versions.length || isPeriodic) {
         eff = checkDate(d.startDate || d.start_date || todayStr());
-        if (eff > todayStr()) throw new Error('起始日不能晚于今天');
+        if (eff > todayStr() && !isPeriodic) throw new Error('起始日不能晚于今天');
+        if ((cycle === 'monthly' || cycle === 'quarterly' || cycle === 'yearly') && monthlyDay === 0) {
+          monthlyDay = +eff.slice(8, 10);
+        }
+        rid = !versions.length ? 'dca' : newId();
       } else {
         eff = todayStr();
-        for (var i = versions.length - 1; i >= 0; i--) {
-          if (versions[i].effectiveFrom === eff) { same = versions[i]; break; }
+        rid = newId();
+      }
+      for (i = versions.length - 1; i >= 0; i--) {
+        if (versions[i].ruleId === rid && versions[i].effectiveFrom === eff) {
+          same = versions[i]; break;
         }
       }
       var row = {
-        id: same ? same.id : undefined, effectiveFrom: eff, amount: amount,
-        fromId: fid, toId: tid, weekdaysOnly: weekdays, enabled: enabled
+        ruleId: rid, effectiveFrom: eff, amount: amount,
+        fromId: fid, toId: tid, weekdaysOnly: weekdays,
+        monthlyDay: monthlyDay, cycle: cycle, note: note, enabled: enabled
       };
-      if (same) row.id = same.id; else delete row.id;
+      if (same) row.id = same.id;
       return write([{ op: 'put', store: 'dca', value: row }]).then(function () {
         return readAll('dca').then(function (v) {
+          v.forEach(function (x) {
+            if (!x.ruleId) x.ruleId = 'dca';
+            x.monthlyDay = +x.monthlyDay || 0;
+            x.cycle = x.cycle || '';
+            x.note = x.note || '';
+          });
           v.sort(function (a, b) {
+            if (a.ruleId !== b.ruleId) return a.ruleId < b.ruleId ? -1 : 1;
             if (a.effectiveFrom !== b.effectiveFrom) return a.effectiveFrom < b.effectiveFrom ? -1 : 1;
             return a.id - b.id;
           });
@@ -637,7 +756,7 @@
   }
 
   /* 与 app.py save_fixed 对齐：不传 ruleId 为新增规则，
-     首条可指定起始日，之后新增一律从今天起；传 ruleId 为修改该规则。 */
+     首条或周期规则可指定起始日，之后新增每日/工作日规则一律从今天起；传 ruleId 为修改该规则。 */
   function saveFixed(d) {
     var amount = Math.round(Number(d.amount || 0) * 100) / 100;
     if (!isFinite(amount) || amount < 0 || amount > MAX_AMOUNT) throw new Error('金额超出允许范围');
@@ -646,12 +765,16 @@
     var category = clip(d.category, 20) || '其他';
     if (!FIXED_CATS[category]) throw new Error('分类无效');
     var enabled = d.enabled !== false;
-    var weekdays = d.weekdaysOnly !== undefined ? !!d.weekdaysOnly : !!d.weekdays_only;
+    var cycle = clip(d.cycle, 16);
+    if (cycle && !RULE_CYCLES[cycle]) throw new Error('扣款周期无效');
+    var weekdays = cycle ? (cycle === 'weekday') : (d.weekdaysOnly !== undefined ? !!d.weekdaysOnly : !!d.weekdays_only);
     var monthlyDay = Math.floor(Number(d.monthlyDay || d.monthly_day || 0));
     if (!isFinite(monthlyDay) || monthlyDay < 0 || monthlyDay > 31) {
       throw new Error('每月扣款日应为 1-31');
     }
+    var note = clip(d.note, 40);
     var rid = clip(d.ruleId || d.rule_id, 40);
+    var isPeriodic = (cycle === 'weekly' || cycle === 'monthly' || cycle === 'quarterly' || cycle === 'yearly') || monthlyDay > 0;
 
     return Promise.all([readAll('accounts'), readAll('fixed')]).then(function (r) {
       var accounts = r[0], versions = r[1];
@@ -667,23 +790,30 @@
 
       var eff, same = null, exists = false, i;
       if (rid) {
-        var firstEff = null;
+        var firstEff = null, firstMd = 0;
         for (i = 0; i < versions.length; i++) {
           if (versions[i].ruleId === rid) {
             exists = true;
             if (firstEff === null || versions[i].effectiveFrom < firstEff) {
               firstEff = versions[i].effectiveFrom;
+              firstMd = +versions[i].monthlyDay || 0;
             }
           }
         }
         if (!exists) throw new Error('规则不存在或已被删除');
         eff = todayStr();
-        /* 首次扣款日在未来的月付规则：改动落在首次版本上，不提前生效 */
-        if (monthlyDay && firstEff && firstEff > eff) eff = firstEff;
-      } else if (!versions.length || monthlyDay) {
-        /* 月付规则允许指定未来的首次扣款日，到那天之前不产生支出 */
+        /* 首次扣款日在未来的规则：改动落在首次版本上，不提前生效 */
+        if (firstEff && firstEff > eff) eff = firstEff;
+        if ((cycle === 'monthly' || cycle === 'quarterly' || cycle === 'yearly') && monthlyDay === 0) {
+          monthlyDay = firstMd || +eff.slice(8, 10);
+        }
+      } else if (!versions.length || isPeriodic) {
+        /* 周期规则允许指定未来的首次扣款日，到那天之前不产生支出 */
         eff = checkDate(d.startDate || d.start_date || todayStr());
-        if (eff > todayStr() && !monthlyDay) throw new Error('起始日不能晚于今天');
+        if (eff > todayStr() && !isPeriodic) throw new Error('起始日不能晚于今天');
+        if ((cycle === 'monthly' || cycle === 'quarterly' || cycle === 'yearly') && monthlyDay === 0) {
+          monthlyDay = +eff.slice(8, 10);
+        }
         rid = !versions.length ? 'default' : newId();
       } else {
         eff = todayStr();
@@ -697,12 +827,17 @@
       var row = {
         ruleId: rid, effectiveFrom: eff, amount: amount, accountId: aid,
         category: category, weekdaysOnly: weekdays, monthlyDay: monthlyDay,
-        enabled: enabled, reimbursable: !!d.reimbursable
+        cycle: cycle, note: note, enabled: enabled, reimbursable: !!d.reimbursable
       };
       if (same) row.id = same.id;
       return write([{ op: 'put', store: 'fixed', value: row }]).then(function () {
         return readAll('fixed').then(function (v) {
-          v.forEach(function (x) { if (!x.ruleId) x.ruleId = 'default'; });
+          v.forEach(function (x) {
+            if (!x.ruleId) x.ruleId = 'default';
+            x.monthlyDay = +x.monthlyDay || 0;
+            x.cycle = x.cycle || '';
+            x.note = x.note || '';
+          });
           v.sort(function (a, b) {
             if (a.ruleId !== b.ruleId) return a.ruleId < b.ruleId ? -1 : 1;
             if (a.effectiveFrom !== b.effectiveFrom) return a.effectiveFrom < b.effectiveFrom ? -1 : 1;
@@ -710,6 +845,59 @@
           });
           return { fixed: v };
         });
+      });
+    });
+  }
+
+  /* 删除单条定投或清空全部定投：先将截至今天已派生的定投转账固化为真实流水，避免账单与余额突变 */
+  function deleteDca(ruleId) {
+    var hasRule = ruleId !== undefined && ruleId !== null && String(ruleId) !== '';
+    var rid = hasRule ? clip(ruleId, 40) : '';
+    return Promise.all([
+      readAll('accounts'), readAll('dca'), readAll('skips')
+    ]).then(function (r) {
+      var accounts = r[0], dca = r[1], skips = r[2];
+      var targetRids = {};
+      var ops = [];
+      if (hasRule) {
+        dca.forEach(function (v) {
+          if ((v.ruleId || 'dca') === rid) ops.push({ op: 'del', store: 'dca', key: v.id });
+        });
+        if (!ops.length) throw new Error('定投规则不存在或已被删除');
+        targetRids[rid] = 1;
+      } else {
+        dca.forEach(function (v) { targetRids[v.ruleId || 'dca'] = 1; });
+        ops.push({ op: 'clear', store: 'dca' });
+      }
+      var virtualTxs = buildAuto(dca, [], accounts, todayStr(), skips).filter(function (t) {
+        return t.autoKind === 'dca' && !!targetRids[t.ruleId || 'dca'];
+      });
+      var nowIso = new Date().toISOString();
+      virtualTxs.forEach(function (t) {
+        ops.push({
+          op: 'put',
+          store: 'transactions',
+          value: {
+            id: newId(),
+            date: t.date,
+            type: 'transfer',
+            accountId: t.accountId,
+            toAccountId: t.toAccountId,
+            category: '',
+            amount: t.amount,
+            note: clip(t.note, 60),
+            reimbursable: false,
+            _seq: nextSeq(),
+            created_at: nowIso
+          }
+        });
+      });
+      if (!hasRule) targetRids.dca = 1;
+      skips.forEach(function (s) {
+        if (targetRids[s.ruleId || 'default']) ops.push({ op: 'del', store: 'skips', key: s.k });
+      });
+      return write(ops).then(function () {
+        return { ok: true, preserved: virtualTxs.length };
       });
     });
   }
@@ -738,13 +926,9 @@
     d = d || {};
     var rid = clip(d.ruleId || d.rule_id, 40) || 'default';
     var ds = checkDate(d.date);
-    /* 定投只有一条版本链（ruleId 固定为 dca），配置还在就允许排除 */
-    var store = rid === 'dca' ? 'dca' : 'fixed';
-    return readAll(store).then(function (rows) {
-      var has = false;
-      rows.forEach(function (v) {
-        if (rid === 'dca' || (v.ruleId || 'default') === rid) has = true;
-      });
+    return Promise.all([readAll('dca'), readAll('fixed')]).then(function (r) {
+      var has = r[0].some(function (v) { return (v.ruleId || 'dca') === rid; }) ||
+                r[1].some(function (v) { return (v.ruleId || 'default') === rid; });
       if (!has) throw new Error('规则不存在或已被删除');
       return write([{
         op: 'put', store: 'skips',
@@ -888,10 +1072,16 @@
       if (!isFinite(amt) || amt < 0) return;
       var eff;
       try { eff = checkDate(v.effectiveFrom || v.effective_from); } catch (e) { return; }
+      var rid = clip(v.ruleId || v.rule_id, 40) || 'dca';
+      var cyc = clip(v.cycle, 16);
+      if (!RULE_CYCLES[cyc]) cyc = '';
+      var md = Math.floor(Number(v.monthlyDay || v.monthly_day || 0));
+      if (!isFinite(md) || md < 0 || md > 31) md = 0;
       cfgOps.push({
         op: 'put', store: 'dca', value: {
-          effectiveFrom: eff, amount: amt, fromId: f, toId: t,
-          weekdaysOnly: v.weekdaysOnly !== false, enabled: v.enabled !== false
+          ruleId: rid, effectiveFrom: eff, amount: amt, fromId: f, toId: t,
+          weekdaysOnly: v.weekdaysOnly !== false, monthlyDay: md,
+          cycle: cyc, note: clip(v.note, 40), enabled: v.enabled !== false
         }
       });
     });
@@ -907,12 +1097,15 @@
       if (!FIXED_CATS[cat]) cat = '其他';
       /* 旧备份没有 ruleId / monthlyDay，整条版本链归入默认的每日规则 */
       var rid = clip(v.ruleId || v.rule_id, 40) || 'default';
+      var cyc = clip(v.cycle, 16);
+      if (!RULE_CYCLES[cyc]) cyc = '';
       var md = Math.floor(Number(v.monthlyDay || v.monthly_day || 0));
       if (!isFinite(md) || md < 0 || md > 31) md = 0;
       cfgOps.push({
         op: 'put', store: 'fixed', value: {
           ruleId: rid, effectiveFrom: eff, amount: amt, accountId: aid, category: cat,
           weekdaysOnly: v.weekdaysOnly === true, monthlyDay: md,
+          cycle: cyc, note: clip(v.note, 40),
           enabled: v.enabled !== false, reimbursable: !!v.reimbursable
         }
       });
@@ -975,15 +1168,11 @@
     if (method === 'DELETE' && parts.length === 4 && parts[1] === 'skips') {
       return removeSkip(decodeURIComponent(parts[2]), parts[3]);
     }
+    if (method === 'DELETE' && parts.length === 3 && parts[1] === 'dca') {
+      return deleteDca(parts[2]);
+    }
     if (method === 'DELETE' && parts.length === 2 && parts[1] === 'dca') {
-      /* 配置清空时，针对定投的排除记录也一并清掉，避免留下孤儿 */
-      return readAll('skips').then(function (rows) {
-        var ops = [{ op: 'clear', store: 'dca' }];
-        rows.forEach(function (s) {
-          if ((s.ruleId || 'default') === 'dca') ops.push({ op: 'del', store: 'skips', key: s.k });
-        });
-        return write(ops).then(function () { return { ok: true }; });
-      });
+      return deleteDca();
     }
     if (method === 'DELETE' && parts.length === 3 && parts[1] === 'fixed') {
       return deleteFixedRule(parts[2]);

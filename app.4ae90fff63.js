@@ -75,6 +75,58 @@ var AUTO_KIND = {DCA:'dca', FIXED:'fixed'};
 function autoTxOf(kind){
 return db.autoTx.filter(function(t){ return t.autoKind === kind; });
 }
+var RULE_CYCLE_LABELS = {
+daily:'每天', weekday:'每个工作日', weekly:'每周',
+monthly:'每月', quarterly:'每季', yearly:'每年'
+};
+function ruleCycleOf(cfg){
+var c = (cfg && cfg.cycle) || '';
+if (RULE_CYCLE_LABELS[c]) return c;
+if (cfg && +cfg.monthlyDay > 0) return 'monthly';
+return cfg && cfg.weekdaysOnly ? 'weekday' : 'daily';
+}
+function ruleCycleLabel(cfg, anchorIso){
+var cyc = ruleCycleOf(cfg);
+var ref = anchorIso || (cfg && cfg.effectiveFrom) || today();
+if (cyc === 'daily') return '每天';
+if (cyc === 'weekday') return '每个工作日';
+if (cyc === 'weekly'){
+var p = String(ref).split('-');
+var d = new Date(+p[0], +p[1] - 1, +p[2]);
+return isNaN(d.getTime()) ? '每周' : '每周' + '日一二三四五六'.charAt(d.getDay());
+}
+if (cyc === 'monthly'){
+var md = (cfg && +cfg.monthlyDay) || (+String(ref).slice(8, 10)) || 1;
+return '每月 ' + md + ' 号';
+}
+if (cyc === 'quarterly'){
+var qd = (cfg && +cfg.monthlyDay) || (+String(ref).slice(8, 10)) || 1;
+return '每季 ' + qd + ' 号';
+}
+if (cyc === 'yearly'){
+var ym = +String(ref).slice(5, 7) || 1;
+var yd = (cfg && +cfg.monthlyDay) || (+String(ref).slice(8, 10)) || 1;
+return '每年 ' + ym + '/' + yd;
+}
+return '每天';
+}
+function groupRuleVersions(list, defaultId){
+var map = {}, order = [];
+(list || []).forEach(function(v){
+var rid = v.ruleId || defaultId;
+if (!map[rid]){ map[rid] = {ruleId:rid, versions:[]}; order.push(map[rid]); }
+map[rid].versions.push(v);
+});
+order.forEach(function(r){
+r.versions.sort(function(a,b){
+if (a.effectiveFrom !== b.effectiveFrom) return a.effectiveFrom < b.effectiveFrom ? -1 : 1;
+return (a.id || 0) - (b.id || 0);
+});
+r.start = r.versions[0].effectiveFrom;
+r.current = r.versions[r.versions.length - 1];
+});
+return order;
+}
 var EX_CATS = ['餐饮','交通','购物','居住','娱乐','医疗','教育','通讯','人情','其他'];
 var IN_CATS = ['工资','奖金','投资收益','红包','报销','其他'];
 var CAT_COLORS = ['#0071e3','#ff9500','#ff3b30','#30b0c7','#5856d6','#af52de','#ff2d55','#34c759','#ffcc00','#8e8e93'];
@@ -239,6 +291,246 @@ function allTx(){
 var c = cache();
 if (!c.txAll) c.txAll = db.transactions.concat(db.autoTx);
 return c.txAll;
+}
+function skipMap(){
+var c = cache();
+if (!c.skipMap){
+var m = {};
+(db.skips || []).forEach(function(s){
+m[(s.ruleId || 'default') + '|' + s.date] = 1;
+});
+c.skipMap = m;
+}
+return c.skipMap;
+}
+function isoToDayNum(iso){
+var p = String(iso || '').split('-');
+if (p.length !== 3) return NaN;
+return Date.UTC(+p[0], +p[1] - 1, +p[2]) / 86400000;
+}
+function dayNumToIso(n){
+var d = new Date(n * 86400000);
+return d.getUTCFullYear() + '-' + String(d.getUTCMonth() + 1).padStart(2, '0') +
+'-' + String(d.getUTCDate()).padStart(2, '0');
+}
+function projectRuleDates(versions, fromIso, toIso, ruleId, skips, limit){
+if (!versions || !versions.length || !fromIso || !toIso || fromIso > toIso) return [];
+var cfg = versions[versions.length - 1];
+if (!cfg || !cfg.enabled || !(cfg.amount > 0)) return [];
+var anchorIso = versions[0].effectiveFrom;
+var anchor = isoToDayNum(anchorIso);
+var startIso = anchorIso && anchorIso > fromIso ? anchorIso : fromIso;
+var first = isoToDayNum(startIso), stop = isoToDayNum(toIso) + 1;
+if (!isFinite(anchor) || !isFinite(first) || !isFinite(stop) || first >= stop) return [];
+var anchorDate = new Date(anchor * 86400000);
+var anchorY = anchorDate.getUTCFullYear(), anchorM = anchorDate.getUTCMonth(), anchorD = anchorDate.getUTCDate();
+var cyc = ruleCycleOf(cfg);
+var out = [], maxN = limit || 1000;
+function pushDay(n){
+var iso = dayNumToIso(n);
+if (skips && skips[(ruleId || 'default') + '|' + iso]) return false;
+out.push(iso);
+return out.length >= maxN;
+}
+if (cyc === 'weekly'){
+var rem = ((first - anchor) % 7 + 7) % 7;
+var due = rem === 0 ? first : first + (7 - rem);
+while (due < stop){
+if (pushDay(due)) break;
+due += 7;
+}
+} else if (cyc === 'monthly'){
+var md = (+cfg.monthlyDay || 0) || anchorD;
+while (first < stop){
+var d = new Date(first * 86400000);
+var ms = first - d.getUTCDate() + 1;
+var nm = Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1) / 86400000;
+var dueM = Math.min(ms + md - 1, nm - 1);
+if (first <= dueM && dueM < stop){
+if (pushDay(dueM)) break;
+}
+first = nm;
+}
+} else if (cyc === 'quarterly'){
+var qd = (+cfg.monthlyDay || 0) || anchorD;
+var aM0 = anchorY * 12 + anchorM;
+var fD = new Date(first * 86400000);
+var fM0 = fD.getUTCFullYear() * 12 + fD.getUTCMonth();
+var k = Math.max(0, Math.floor((fM0 - aM0) / 3) * 3);
+while (true){
+var m0 = aM0 + k, y = Math.floor(m0 / 12), m = m0 % 12;
+var qMs = Date.UTC(y, m, 1) / 86400000;
+if (qMs >= stop) break;
+var dim = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+var dueQ = qMs + Math.min(qd, dim) - 1;
+if (first <= dueQ && dueQ < stop){
+if (pushDay(dueQ)) break;
+}
+k += 3;
+}
+} else if (cyc === 'yearly'){
+var yd = (+cfg.monthlyDay || 0) || anchorD;
+var fyD = new Date(first * 86400000);
+var yy = Math.max(anchorY, fyD.getUTCFullYear());
+while (true){
+var yMs = Date.UTC(yy, anchorM, 1) / 86400000;
+if (yMs >= stop) break;
+var dimY = new Date(Date.UTC(yy, anchorM + 1, 0)).getUTCDate();
+var dueY = yMs + Math.min(yd, dimY) - 1;
+if (first <= dueY && dueY < stop){
+if (pushDay(dueY)) break;
+}
+yy += 1;
+}
+} else {
+for (var n = first; n < stop; n++){
+if (cyc === 'weekday'){
+var wd = new Date(n * 86400000).getUTCDay();
+if (wd === 0 || wd === 6) continue;
+}
+if (pushDay(n)) break;
+}
+}
+return out;
+}
+function nextRuleChargeDate(rule, afterToday){
+if (!rule || !rule.versions || !rule.versions.length) return '';
+var t0 = today();
+var from = afterToday ? shiftDate(t0, 1) : t0;
+var dates = projectRuleDates(rule.versions, from, shiftDate(t0, 370), rule.ruleId, skipMap(), 1);
+return dates[0] || '';
+}
+function calcUpcomingPeriod(bounds){
+var b = bounds || periodBounds();
+var t0 = today();
+var c = cache();
+var key = b.from + '|' + b.to + '|' + t0;
+if (c.upcoming && c.upcoming.key === key) return c.upcoming.val;
+var from = shiftDate(t0, 1);
+if (from > b.to){
+var empty = {fixedTotal:0, dcaTotal:0, total:0, items:[]};
+c.upcoming = {key:key, val:empty};
+return empty;
+}
+var skips = skipMap(), items = [], fixedTotal = 0, dcaTotal = 0;
+groupRuleVersions(db.fixed, 'default').forEach(function(r){
+var cur = r.current;
+if (!cur || !cur.enabled || !(cur.amount > 0)) return;
+var acc = accountById(cur.accountId);
+if (!acc || acc.archived) return;
+var dates = projectRuleDates(r.versions, from, b.to, r.ruleId, skips);
+dates.forEach(function(dt){
+fixedTotal += cur.amount;
+items.push({
+date:dt, kind:AUTO_KIND.FIXED, ruleId:r.ruleId, amount:cur.amount,
+label:cur.note || (cur.category + '固定支出'), category:cur.category || '其他',
+accountId:cur.accountId, reimbursable:!!cur.reimbursable
+});
+});
+});
+groupRuleVersions(db.dca, 'dca').forEach(function(r){
+var cur = r.current;
+if (!cur || !cur.enabled || !(cur.amount > 0)) return;
+var fromAcc = accountById(cur.fromId), toAcc = accountById(cur.toId);
+if (!fromAcc || !toAcc || cur.fromId === cur.toId || fromAcc.archived || roleOf(fromAcc) !== 'daily') return;
+var dates = projectRuleDates(r.versions, from, b.to, r.ruleId, skips);
+dates.forEach(function(dt){
+dcaTotal += cur.amount;
+items.push({
+date:dt, kind:AUTO_KIND.DCA, ruleId:r.ruleId, amount:cur.amount,
+label:cur.note || ('定投 · ' + toAcc.name), category:'',
+accountId:cur.fromId, toAccountId:cur.toId, reimbursable:false
+});
+});
+});
+items.sort(function(a, b){
+if (a.date !== b.date) return a.date < b.date ? -1 : 1;
+if (a.kind !== b.kind) return a.kind === AUTO_KIND.FIXED ? -1 : 1;
+return b.amount - a.amount;
+});
+var val = {
+fixedTotal: Math.round(fixedTotal * 100) / 100,
+dcaTotal: Math.round(dcaTotal * 100) / 100,
+total: Math.round((fixedTotal + dcaTotal) * 100) / 100,
+items: items
+};
+c.upcoming = {key:key, val:val};
+return val;
+}
+function extractTags(note){
+var s = String(note || '');
+if (s.indexOf('#') < 0) return [];
+var re = /#([^\s#，,。.;；！!？?、()（）【】\[\]]{1,20})/g;
+var out = [], seen = {}, m;
+while ((m = re.exec(s)) !== null){
+var tag = m[1];
+if (!tag || /^\d+$/.test(tag) || seen[tag]) continue;
+seen[tag] = 1;
+out.push(tag);
+}
+return out;
+}
+function allKnownTags(limit){
+var map = {};
+function add(note, date, weight){
+extractTags(note).forEach(function(tag){
+var cur = map[tag] || (map[tag] = {tag:tag, count:0, last:''});
+cur.count += weight || 1;
+if (date && date > cur.last) cur.last = date;
+});
+}
+(db.transactions || []).forEach(function(t){ add(t.note, t.date, 1); });
+(db.fixed || []).forEach(function(v){ add(v.note, v.effectiveFrom, 2); });
+(db.dca || []).forEach(function(v){ add(v.note, v.effectiveFrom, 2); });
+return Object.keys(map).sort(function(a, b){
+if (map[b].last !== map[a].last) return map[b].last < map[a].last ? -1 : 1;
+return map[b].count - map[a].count;
+}).slice(0, limit || 12);
+}
+function collectTagStats(fromDate, toDate){
+var t0 = today(), end = toDate && toDate < t0 ? toDate : t0;
+var map = {};
+statTx().forEach(function(t){
+if (!t.date || t.date > end) return;
+if (fromDate && t.date < fromDate) return;
+var tags = extractTags(t.note);
+if (!tags.length) return;
+tags.forEach(function(tag){
+var cur = map[tag] || (map[tag] = {
+tag:tag, expense:0, income:0, count:0, expCount:0, incCount:0,
+firstDate:t.date, lastDate:t.date, byCat:{}, rows:[]
+});
+cur.count++;
+if (t.date < cur.firstDate) cur.firstDate = t.date;
+if (t.date > cur.lastDate) cur.lastDate = t.date;
+if (t.type === 'expense'){
+cur.expense += t.amount || 0;
+cur.expCount++;
+var ck = t.category || '其他';
+cur.byCat[ck] = (cur.byCat[ck] || 0) + (t.amount || 0);
+} else if (t.type === 'income'){
+cur.income += t.amount || 0;
+cur.incCount++;
+}
+cur.rows.push(t);
+});
+});
+return Object.keys(map).map(function(k){
+var g = map[k];
+g.expense = Math.round(g.expense * 100) / 100;
+g.income = Math.round(g.income * 100) / 100;
+g.net = Math.round((g.expense - g.income) * 100) / 100;
+g.spanDays = (g.firstDate && g.lastDate) ? Math.max(1, daysBetween(g.firstDate, g.lastDate) + 1) : 1;
+g.rows.sort(function(a, b){ return a.date < b.date ? 1 : (a.date > b.date ? -1 : 0); });
+g.cats = Object.keys(g.byCat).map(function(c){
+return {cat:c, amount:Math.round(g.byCat[c] * 100) / 100};
+}).sort(function(a, b){ return b.amount - a.amount; });
+return g;
+}).sort(function(a, b){
+if (b.expense !== a.expense) return b.expense - a.expense;
+if (b.count !== a.count) return b.count - a.count;
+return b.lastDate < a.lastDate ? -1 : 1;
+});
 }
 function computeBalances(asOf){
 var t0 = asOf || today();
@@ -766,6 +1058,7 @@ modalDel = null;
 调用方若要「关闭后回到原弹窗」，在 openModal 之后再设置 modalReturn。 */
 modalReturn = null;
 delete mask.spendCategory;
+delete mask.tagDetail;
 delete mask.dataset.day;
 delete mask.dataset.month;
 var delBtn = document.getElementById('modal-del');
@@ -817,6 +1110,7 @@ if (document.querySelector('#modal-body #sentence-input')) document.getElementBy
 syncModalViewport();
 document.documentElement.classList.remove('modal-open');
 delete mask.spendCategory;
+delete mask.tagDetail;
 delete mask.dataset.day;
 delete mask.dataset.month;
 modalOK = null;
@@ -990,9 +1284,14 @@ return row;
 });
 var dca = (d.dca || []).map(function(v){
 return {
-id: v.id, effectiveFrom: v.effectiveFrom || '', amount: +v.amount || 0,
+id: v.id, ruleId: v.ruleId || v.rule_id || 'dca',
+effectiveFrom: v.effectiveFrom || '', amount: +v.amount || 0,
 fromId: v.fromId || '', toId: v.toId || '',
-weekdaysOnly: v.weekdaysOnly !== false, enabled: v.enabled !== false
+weekdaysOnly: v.weekdaysOnly !== false,
+monthlyDay: +v.monthlyDay || 0,
+cycle: v.cycle || '',
+note: v.note || '',
+enabled: v.enabled !== false
 };
 });
 var fixed = (d.fixed || []).map(function(v){
@@ -1001,6 +1300,8 @@ id: v.id, ruleId: v.ruleId || v.rule_id || 'default',
 effectiveFrom: v.effectiveFrom || '', amount: +v.amount || 0,
 accountId: v.accountId || '', category: v.category || '其他',
 weekdaysOnly: v.weekdaysOnly === true, monthlyDay: +v.monthlyDay || 0,
+cycle: v.cycle || '',
+note: v.note || '',
 enabled: v.enabled !== false, reimbursable: !!v.reimbursable
 };
 });
@@ -1721,13 +2022,18 @@ heroVal.className = 'ov-hero-val' + (!privacyOn && dailySum < -0.005 ? ' red' : 
 heroVal.innerHTML = rollSpan(dailySum, fmtHeroAmt(moneyShort(dailySum)));
 }
 /* 总览主卡冷暖氛围光晕：隐私模式下严格清除，不泄露任何数值或比例 */
+var upcoming = typeof calcUpcomingPeriod === 'function' ? calcUpcomingPeriod(bounds) : {fixedTotal:0, dcaTotal:0, total:0, items:[]};
+var leftDays = Math.max(1, daysBetween(today(), bounds.to) + 1);
+var safeSpendable = dailySum - upcoming.total;
+var safeDaily = safeSpendable / leftDays;
+var budgetObj = typeof loadBudgets === 'function' ? loadBudgets() : {total:0};
+var totalBudget = Number(budgetObj && budgetObj.total) || 0;
 var heroEl = document.getElementById('ov-hero');
 if (heroEl){
 var aura = '';
 if (!privacyOn){
-var totalBudget = db && db.budget && Number(db.budget.total) > 0 ? Number(db.budget.total) : 0;
 var budgetRatio = totalBudget > 0 ? m.expense / totalBudget : 0;
-if (dailySum < -0.005 || budgetRatio >= 1) aura = 'warm';
+if (dailySum < -0.005 || safeSpendable < -0.005 || budgetRatio >= 1) aura = 'warm';
 else if (budgetRatio >= 0.8 || m.balance < -0.005) aura = 'amber';
 else if (m.balance > 0.005 && dailySum > 0) aura = 'cool';
 }
@@ -1746,6 +2052,44 @@ var pos = m.balance > 0.005, neg = m.balance < -0.005;
 balEl.className = privacyOn ? '' : neg ? 'red' : (pos ? 'green' : '');
 balEl.innerHTML = (privacyOn ? '' : neg ? '−' : (pos ? '+' : '')) +
 rollSpan(Math.abs(m.balance), fmtHeroAmt(moneyShort(Math.abs(m.balance))));
+}
+var safeBar = document.getElementById('ov-safe-bar');
+if (safeBar){
+if (privacyOn){
+safeBar.style.display = '';
+safeBar.innerHTML =
+'<div class="ov-safe-info">' +
+'<span class="ov-safe-lab">真实安全日均 <b>' + PRIVACY_MASK + '</b></span>' +
+'<span class="ov-safe-sub">隐私模式已隐藏待扣与日均</span>' +
+'</div>' +
+'<span class="ov-safe-pill is-priv">未来待扣 ' + PRIVACY_MASK + '</span>';
+} else if (!dailyN){
+safeBar.style.display = 'none';
+safeBar.innerHTML = '';
+} else {
+safeBar.style.display = '';
+var budgetSafeDaily = totalBudget > 0 ? ((totalBudget - m.expense - upcoming.fixedTotal) / leftDays) : null;
+var subParts = ['余 ' + leftDays + ' 天'];
+if (safeSpendable < -0.005){
+subParts.push('待扣后缺口 ' + moneyShort(-safeSpendable));
+} else {
+subParts.push(upcoming.total > 0 ? '扣待扣后可用 ' + moneyShort(safeSpendable) : '本期暂无待扣');
+}
+if (budgetSafeDaily !== null && budgetSafeDaily < safeDaily - 0.01){
+subParts.push('预算口径 ' + money(Math.max(0, budgetSafeDaily)) + '/天');
+}
+var safeDailyTxt = safeSpendable < -0.005
+? '<b class="red">¥0.00/天</b>'
+: '<b>' + money(safeDaily) + '/天</b>';
+safeBar.innerHTML =
+'<div class="ov-safe-info">' +
+'<span class="ov-safe-lab">真实安全日均 ' + safeDailyTxt + '</span>' +
+'<span class="ov-safe-sub">' + esc(subParts.join(' · ')) + '</span>' +
+'</div>' +
+'<button type="button" class="ov-safe-pill' + (upcoming.total > 0 ? ' has-due' : '') + '" data-act="ov-upcoming">' +
+(upcoming.total > 0 ? '未来待扣 ' + moneyShort(upcoming.total) + ' ›' : '待扣明细 ›') +
+'</button>';
+}
 }
 renderSurplusCheer(m, {isPayday:isPayday, day:payday, label:bounds.label});
 renderSurplusGoal(m.balance, isPayday);
@@ -2086,6 +2430,52 @@ if (typeof openModal === 'function'){
 openModal('月度结余评估说明', body, function(){ return true; }, '知道了', true);
 }
 }
+function openUpcomingModal(){
+if (privacyOn) return;
+var bounds = ovSpendPeriod();
+var up = typeof calcUpcomingPeriod === 'function' ? calcUpcomingPeriod(bounds) : {fixedTotal:0, dcaTotal:0, total:0, items:[]};
+var dailySum = sumRole('daily');
+var leftDays = Math.max(1, daysBetween(today(), bounds.to) + 1);
+var safeSpendable = dailySum - up.total;
+var safeDaily = safeSpendable / leftDays;
+var m = periodStats(periodKey());
+var budgetObj = typeof loadBudgets === 'function' ? loadBudgets() : {total:0};
+var totalBudget = Number(budgetObj && budgetObj.total) || 0;
+var html = '<div class="insight-detail">' +
+'<div class="note">' + esc(bounds.from) + ' 至 ' + esc(bounds.to) + ' · 剩余 ' + leftDays + ' 天（含今天）</div>' +
+'<table><thead><tr><th>资金口径</th><th class="num">金额</th></tr></thead><tbody>' +
+'<tr><td>当前日常可用余额</td><td class="num">' + money(dailySum) + '</td></tr>' +
+'<tr><td>本期剩余固定支出待扣</td><td class="num neg">−' + money(up.fixedTotal) + '</td></tr>' +
+'<tr><td>本期剩余定投待扣</td><td class="num">−' + money(up.dcaTotal) + '</td></tr>' +
+'<tr><td><b>扣待扣后安全可用</b></td><td class="num' + (safeSpendable < -0.005 ? ' neg' : ' pos') + '"><b>' + money(safeSpendable) + '</b></td></tr>' +
+'<tr><td><b>资金安全日均额度</b></td><td class="num"><b>' + money(Math.max(0, safeDaily)) + ' / 天</b></td></tr>' +
+(totalBudget > 0
+? '<tr><td>预算口径日均（扣待扣固定）</td><td class="num">' +
+money(Math.max(0, (totalBudget - m.expense - up.fixedTotal) / leftDays)) + ' / 天</td></tr>'
+: '') +
+'</tbody></table>';
+html += '<div class="note">未来待扣明细（' + up.items.length + ' 笔）</div>';
+if (up.items.length){
+html += '<div class="day-lines">' + up.items.map(function(it){
+var isDca = it.kind === AUTO_KIND.DCA;
+var fromAcc = accountById(it.accountId), toAcc = it.toAccountId ? accountById(it.toAccountId) : null;
+var sub = it.date.slice(5) + ' ' + (typeof ledWeekday === 'function' ? ledWeekday(it.date) : '') +
+(isDca
+? ' · ' + (fromAcc ? fromAcc.name : '?') + ' → ' + (toAcc ? toAcc.name : '?')
+: ' · ' + (fromAcc ? fromAcc.name : '?'));
+return '<div class="list-item"><span class="grow"><span>' +
+(!isDca && typeof catIcon === 'function' ? catIcon(it.category) + ' ' : '') +
+esc(it.label) + ' <small class="muted">' + esc(sub) + '</small></span>' +
+'<span class="tag ' + (isDca ? 'tag-off' : 'tag-wait') + '">' + (isDca ? '定投' : '待扣') + '</span></span>' +
+'<span class="amt ' + (isDca ? 'muted' : 'neg') + '">' + (isDca ? '' : '−') + num(it.amount) + '</span></div>';
+}).join('') + '</div>';
+} else {
+html += emptyBox('本期剩余日期内暂无预扣的固定支出或定投计划');
+}
+html += '</div>';
+openModal('未来待扣与安全日均', html, function(){ return true; }, '关闭', true);
+}
+if (typeof ACTIONS !== 'undefined') ACTIONS['ov-upcoming'] = openUpcomingModal;
 function metricCard(lab, val, foot, cls, ri){
 return '<div class="metric"><div class="lab">' + lab + '</div>' +
 '<div class="val' + (cls ? ' ' + cls : '') + '"' +
@@ -2265,6 +2655,7 @@ labels:{boxWidth:8, boxHeight:8, font:{size:11}, color:cssv('--ink-soft','rgba(6
 });
 /* 明细：先把筛选栏的下拉补齐，再渲染列表 */
 ledFillFilterSelects();
+if (typeof renderTagPicker === 'function') renderTagPicker('tx-note', 'tx-tag-picker');
 renderLedList();
 }
 /* ================= 明细筛选（纯前端） ================= */
@@ -2371,10 +2762,13 @@ catLabel = (t.autoKind === AUTO_KIND.DCA ? '定投 ' : '转账 ') +
 sign = ''; catLabel = '余额调整';
 }
 var acc = accountById(t.accountId);
-/* 定投的备注固定是「每日定投」，标签已经写了，避免一行里重复两遍 */
-var showNote = t.note && !(t.autoKind === AUTO_KIND.DCA && t.note === '每日定投');
+/* 定投的默认备注（每日定投/每月定投等）已在前缀里标明「定投」，不重复显示；自定义备注照常展示 */
+var showNote = t.note && !(t.autoKind === AUTO_KIND.DCA && /^(每日|每周|每月|每季|每年)定投$/.test(t.note));
 var plain = catLabel + (acc && t.type !== 'transfer' ? ' · ' + acc.name : '') +
 (showNote ? ' · ' + t.note : '');
+var plainHtml = esc(plain).replace(/#([^\s#&lt;&gt;，,。.;；！!？?、()（）【】\[\]]{1,20})/g, function(m, tag){
+return /^\d+$/.test(tag) ? m : '<span class="tx-hash">#' + tag + '</span>';
+});
 var interactive = !readOnly;
 var rowAttrs = '';
 if (interactive){
@@ -2387,7 +2781,7 @@ return '<div class="list-item' + (interactive ? ' is-editable' : '') + (t.auto ?
 rowAttrs + '>' +
 '<span class="grow"><span title="' + esc(plain) + '">' +
 ((t.type === 'expense' || t.type === 'income') && typeof catIcon === 'function' ? catIcon(t.category) + ' ' : '') +
-esc(plain) + '</span>' +
+plainHtml + '</span>' +
 (t.auto ? '<span class="tag tag-off">自动</span>' : '') +
 (t.reimbursable ? '<span class="tag tag-wait">报销</span>' : '') + '</span>' +
 '<span class="amt ' + (t.type === 'expense' ? 'neg' : (t.type === 'income' ? 'pos' : 'muted')) + '">' +
@@ -2523,12 +2917,19 @@ if (iso) return {kind: 'day', key: iso};
 var m = ledMonthOf();
 if (m) return {kind: 'month', key: m};
 var mask = document.getElementById('modal-mask');
-return mask && mask.classList.contains('show') ? mask.spendCategory || null : null;
+if (!mask || !mask.classList.contains('show')) return null;
+if (mask.tagDetail) return {kind: 'tag', key: mask.tagDetail};
+return mask.spendCategory || null;
 }
 /* 数据变更后只换弹窗内容：不调 openModal，撤销 toast 不会被 hideUndo 清掉，
 弹窗也不会闪一下。由 reload() 在每次数据刷新后调用。 */
 function ledRefreshPopup(){
 var ctx = ledPopupCtx();
+if (ctx && ctx.kind === 'tag'){
+if (privacyOn){ closeModal(); return; }
+if (typeof openTagDetailModal === 'function') openTagDetailModal(ctx.key, true);
+return;
+}
 if (ctx && ctx.kind === 'category'){
 if (privacyOn){ closeModal(); return; }
 var box = document.getElementById('modal-body'), top = box.scrollTop;
@@ -2621,6 +3022,7 @@ var box = document.getElementById('modal-body'), top = box.scrollTop;
 openTxModal(id);
 modalReturn = function(){
 if (ctx.kind === 'category') showSpendCategory(ctx);
+else if (ctx.kind === 'tag' && typeof openTagDetailModal === 'function') openTagDetailModal(ctx.key);
 else if (ctx.kind === 'day') ledOpenDay(ctx.key);
 else ledOpenMonth(ctx.key);
 box.scrollTop = top;
@@ -3292,6 +3694,7 @@ options: expOpt
 cpRender();
 if (typeof renderMonthlyBill === 'function') renderMonthlyBill();
 if (typeof renderHeatmap === 'function') renderHeatmap();
+if (typeof renderTagPanel === 'function') renderTagPanel();
 if (typeof renderWishlist === 'function') renderWishlist();
 }
 /* ================= 渲染：数据 ================= */
@@ -3316,6 +3719,12 @@ return c.size;
 CHANGELOG 第一条的 v 必须等于当前版本（release.py 会校验），
 所以「版本号」和「这次改了什么」永远不会对不上；只写用户看得懂的改动。 */
 var CHANGELOG = [
+{v:'177', date:'2026-12-09', items:[
+'固定支出升级为订阅与周期管理：支持填写名称备注，新增每周、每季、每年扣款周期并展示下次扣款日',
+'定投升级为多条并行计划：支持添加多条不同标的、不同周期（每日/工作日/每周/每月等）的定投规则，删除计划自动保留已发生的历史定投流水',
+'总览主卡新增「未来待扣 & 真实安全日均额度」，点击可查看本期剩余待扣明细',
+'新增备注「#标签」专项事件统计：记账带 #标签 自动聚合事件总花销、天数跨度与分类构成'
+]},
 {v:'176', date:'2026-12-09', items:[
 '总览主卡新增冷暖氛围光晕，随当前可花与预算余量平滑过渡（隐私模式自动恢复中性）',
 '消费日历与支出构成新增焦点锁定高亮，选中项突出显示、其余项柔和退暗',
@@ -4391,8 +4800,9 @@ body += '<div class="field"><label>金额 (¥)</label>' +
 '<input type="checkbox" id="et-reimb" style="width:16px;height:16px" ' +
 (t.reimbursable ? 'checked' : '') + '> 公司报销（总开关开启时不计入统计）</label></div>';
 }
-body += '<div class="field"><label>备注 (可选)</label>' +
-'<input id="et-note" type="text" inputmode="text" maxlength="60" value="' + esc(t.note) + '"></div>' +
+body += '<div class="field"><label>备注 (可选，支持 #标签)</label>' +
+'<input id="et-note" type="text" inputmode="text" maxlength="60" value="' + esc(t.note) + '">' +
+'<div class="tag-picker" id="et-tag-picker"></div></div>' +
 '<span class="muted small">改完余额立即重算；记录类型不可更改。</span>';
 var titles = {expense: '编辑支出', income: '编辑收入',
 transfer: '编辑转账', adjust: '编辑余额调整'};
@@ -4427,6 +4837,7 @@ return false;
 if (typeof setModalDelete === 'function'){
 setModalDelete('删除', function(){ return delTx(id); });
 }
+if (typeof renderTagPicker === 'function') renderTagPicker('et-note', 'et-tag-picker');
 }
 /* ================= 交互：账户 ================= */
 function typeOptions(selected){
@@ -4438,18 +4849,31 @@ return '<option value="' + k + '"' + (k === selected ? ' selected' : '') + '>' +
 text + '</option>';
 }).join('');
 }
-/* ================= 每日定投 ================= */
-function dcaCurrent(){
-return db.dca.length ? db.dca[db.dca.length - 1] : null;
+/* ================= 定投计划（支持多条并行与多周期） ================= */
+function dcaRules(){
+return groupRuleVersions(db.dca, 'dca');
 }
-function dcaStats(){
-var st = {count:0, total:0, mCount:0, mTotal:0, last:''};
-var bounds = periodBounds();
-autoTxOf(AUTO_KIND.DCA).forEach(function(t){
-st.count++; st.total += t.amount; st.last = t.date;
-if (t.date >= bounds.from && t.date <= bounds.to){ st.mCount++; st.mTotal += t.amount; }
+function dcaRuleById(ruleId){
+var out = null;
+dcaRules().forEach(function(r){ if (r.ruleId === ruleId) out = r; });
+return out;
+}
+function dcaCurrent(){
+var rs = dcaRules();
+return rs.length ? rs[0].current : null;
+}
+function dcaStatsMap(rules){
+var bounds = periodBounds(), map = {};
+rules.forEach(function(r){
+map[r.ruleId] = {count:0, total:0, mCount:0, mTotal:0, last:''};
 });
-return st;
+autoTxOf(AUTO_KIND.DCA).forEach(function(t){
+var target = map[t.ruleId || 'dca'] || (rules[0] ? map[rules[0].ruleId] : null);
+if (!target) return;
+target.count++; target.total += t.amount; target.last = t.date;
+if (t.date >= bounds.from && t.date <= bounds.to){ target.mCount++; target.mTotal += t.amount; }
+});
+return map;
 }
 function renderDca(){
 var box = document.getElementById('dca-summary');
@@ -4457,46 +4881,87 @@ if (!box) return;
 var card = document.getElementById('dca-card');
 var note = document.getElementById('dca-note');
 var btn = document.getElementById('dca-btn');
-var c = dcaCurrent(), s = dcaStats();
-var rm = document.getElementById('dca-remove');
-if (rm) rm.style.display = c ? '' : 'none';
-if (card && card.classList && card.classList.toggle) card.classList.toggle('is-compact', !c);
-if (btn) btn.className = c ? 'btn btn-primary btn-sm' : 'btn btn-sm';
-if (!c){
-if (note) note.textContent = '未启用 · 工作日自动转入基金/理财';
+var rules = dcaRules();
+if (card && card.classList && card.classList.toggle) card.classList.toggle('is-compact', !rules.length);
+if (btn){
+btn.className = rules.length ? 'btn btn-primary btn-sm' : 'btn btn-sm';
+btn.textContent = '+ 添加';
+}
+if (!rules.length){
+if (note) note.textContent = '未启用 · 自动转入基金/理财';
 box.innerHTML = '';
 return;
 }
-if (note) note.textContent = '';
+var statsMap = dcaStatsMap(rules), totalM = 0;
+rules.forEach(function(r){ totalM += statsMap[r.ruleId].mTotal; });
+if (note) note.textContent = '共 ' + rules.length + ' 条 · 本期 ' + money(totalM);
+var t0 = today();
+var cardsHtml = rules.map(function(r){
+var c = r.current, s = statsMap[r.ruleId];
 var from = accountById(c.fromId), to = accountById(c.toId);
-var invalid = !from || !to;
-var tag = !c.enabled
+var invalid = !from || !to || c.fromId === c.toId;
+var cyc = ruleCycleOf(c);
+var isPeriodic = cyc === 'weekly' || cyc === 'monthly' || cyc === 'quarterly' || cyc === 'yearly';
+var future = !!(isPeriodic && r.start > t0);
+var tag = future
+? '<span class="tag tag-wait">待首次定投</span>'
+: !c.enabled
 ? '<span class="tag tag-off">已暂停</span>'
 : invalid
 ? '<span class="tag tag-bad">账户失效</span>'
 : '<span class="tag tag-ok">运行中</span>';
-var line1 = '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
-'<span style="font-size:17px;font-weight:600;font-variant-numeric:tabular-nums">' + money(c.amount) + '</span>' +
-'<span class="muted">/ ' + (c.weekdaysOnly ? '工作日' : '每天') + '</span>' +
-'<span class="muted">·</span><span>' + esc(from ? from.name : '账户已删除') +
-' → ' + esc(to ? to.name : '账户已删除') + '</span>' + tag + '</div>';
-var start = db.dca[0] ? db.dca[0].effectiveFrom : c.effectiveFrom;
-var line2 = '<div class="muted" style="margin-top:7px">累计 ' + s.count + ' 笔 ' + money(s.total) +
-' · 本期 ' + s.mCount + ' 笔 ' + money(s.mTotal) +
-(s.last ? ' · 最近结算 ' + s.last : '') + ' · 起始 ' + start + '</div>';
-var warn = invalid
-? '<div class="muted" style="margin-top:6px;color:var(--red)">配置的账户已被删除，期间不产生扣款，请点「设置」重新指定。</div>'
+var freq = ruleCycleLabel(c, r.start);
+var nextDt = (c.enabled && !invalid && c.amount > 0) ? nextRuleChargeDate(r, true) : '';
+var titleLine = c.note
+? '<div class="fx-name"><b>' + esc(c.note) + '</b></div>'
 : '';
-box.innerHTML = line1 + line2 + warn;
+var top = '<div class="fx-top">' +
+'<span class="fx-amt">' + money(c.amount) + '</span>' +
+'<span class="muted">/ ' + esc(freq) + '</span>' + tag + '</div>';
+var meta = '<div class="fx-meta">' +
+esc(from ? from.name : '账户已删除') + ' → ' + esc(to ? to.name : '账户已删除') + '<br>' +
+'本期 ' + s.mCount + ' 笔 ' + money(s.mTotal) +
+' · 累计 ' + s.count + ' 笔 ' + money(s.total) + '<br>' +
+(isPeriodic ? '首次 ' : '起始 ') + esc(r.start) +
+(nextDt ? ' · 下次 ' + esc(nextDt.slice(5)) : (s.last ? ' · 最近 ' + esc(s.last) : '')) + '</div>';
+var warn = invalid
+? '<div class="fx-meta" style="color:var(--red)">配置的账户已被删除，期间不产生扣款，请点「编辑」重新指定。</div>'
+: '';
+var foot = '<div class="fx-foot">' +
+'<button class="btn btn-sm" data-act="dca-edit" data-id="' + esc(r.ruleId) + '">编辑</button>' +
+'<button class="btn btn-sm" data-act="dca-toggle" data-id="' + esc(r.ruleId) + '">' +
+(c.enabled ? '暂停' : '启用') + '</button>' +
+'<button class="btn btn-sm btn-danger" data-act="dca-del" data-id="' + esc(r.ruleId) + '">删除</button>' +
+'</div>';
+return '<div class="fx-item">' + titleLine + top + meta + warn + foot + '</div>';
+}).join('');
+box.innerHTML = '<div id="dca-scroll" class="fx-scroll">' + cardsHtml + '</div>' +
+(rules.length > 1 ? '<div class="fx-dots" id="dca-dots"></div>' : '');
+var dcaEl = document.getElementById('dca-scroll');
+if (dcaEl && typeof fxDots === 'function'){
+dcaEl.onscroll = function(){ fxDots('dca-scroll', 'dca-dots'); };
+fxDots('dca-scroll', 'dca-dots');
 }
-function openDcaModal(){
+}
+function dcaScrollToLast(){
+var el = document.getElementById('dca-scroll');
+if (!el) return;
+if (window.requestAnimationFrame) requestAnimationFrame(function(){
+el.scrollLeft = el.scrollWidth;
+if (typeof fxDots === 'function') fxDots('dca-scroll', 'dca-dots');
+});
+}
+function openDcaModal(ruleId){
 var daily = accountsByRole('daily');
 var hold = accountsByRole('hold').concat(accountsByRole('wealth'));
 if (!daily.length || !hold.length){
 alert('需要先各有一个「日常可用」和「长期持有」账户。\n请先在资产页添加账户：活期/银行卡作为扣款方，基金/定期作为转入方。');
 return;
 }
-var c = dcaCurrent(), isFirst = !c;
+var rule = ruleId ? dcaRuleById(ruleId) : null;
+if (ruleId && !rule){ alert.error('这条定投计划已不存在，请刷新后重试。'); return; }
+var isNew = !rule, isFirst = dcaRules().length === 0;
+var c = rule ? rule.current : null;
 var fid = c ? c.fromId : daily[0].id;
 var tid = c ? c.toId : hold[0].id;
 if (!accountById(fid)) fid = daily[0].id;
@@ -4506,86 +4971,153 @@ return list.map(function(a){
 return '<option value="' + a.id + '"' + (a.id === sel ? ' selected' : '') + '>' + esc(a.name) + '</option>';
 }).join('');
 }
+var calVal = c ? ruleCycleOf(c) : 'weekday';
+var isPeriodicCur = calVal === 'weekly' || calVal === 'monthly' || calVal === 'quarterly' || calVal === 'yearly';
+var startField = isNew
+? '<div class="field" id="dca-start-row"' + (isFirst ? '' : ' style="display:none"') + '>' +
+'<label for="dca-start">起始日</label>' +
+'<input type="date" id="dca-start" value="' + today() + '"></div>' +
+'<div class="field" id="dca-first-row" style="display:none">' +
+'<label for="dca-first">首次 / 下次定投日</label>' +
+'<input type="date" id="dca-first" value="' + today() + '"></div>'
+: '<div class="field"><label>' + (isPeriodicCur ? '首次定投日' : '起始日') + '（已生效，不可修改）</label>' +
+'<input type="date" value="' + esc(rule.start) + '" disabled></div>';
+function syncDcaCal(){
+var sel = document.getElementById('dca-cal');
+if (!sel) return;
+var val = sel.value;
+var periodic = val === 'weekly' || val === 'monthly' || val === 'quarterly' || val === 'yearly';
+var sr = document.getElementById('dca-start-row');
+var fr = document.getElementById('dca-first-row');
+if (sr) sr.style.display = (!periodic && isFirst) ? '' : 'none';
+if (fr) fr.style.display = periodic ? '' : 'none';
+var h = document.getElementById('dca-hint');
+if (!h) return;
+var fv = (document.getElementById('dca-first') && document.getElementById('dca-first').value) || (rule && rule.start) || today();
+var pLabel = ruleCycleLabel({cycle: val, monthlyDay: +fv.slice(8, 10)}, fv);
+if (periodic){
+h.textContent = isNew
+? '按「' + pLabel + '」自动定投（首次 ' + fv + '）；在此之前不产生划转。'
+: '按「' + ruleCycleLabel(c, rule.start) + '」自动定投；本次修改从今天起生效，历史金额保持不变。';
+} else if (isNew && isFirst){
+h.textContent = '起始日之前不会补算。填过去的日期，系统会一次性补齐到今天。';
+} else if (isNew){
+h.textContent = '这条计划从今天起生效，不改写历史余额。';
+} else {
+h.textContent = '本次修改从今天起生效，之前的金额保持不变；当天只按新金额结算一次，不会重复扣。';
+}
+}
 var body =
-'<div class="field"><label>每天扣款金额 (¥)</label>' +
+'<div class="field"><label for="dca-note-in">计划名称 / 备注（可选）</label>' +
+'<input type="text" id="dca-note-in" maxlength="40" inputmode="text" placeholder="如：沪深300定投、纳指周投" value="' +
+esc(c ? (c.note || '') : '') + '"></div>' +
+'<div class="field"><label for="dca-amt">每次定投金额 (¥)</label>' +
 '<input type="number" id="dca-amt" step="0.01" min="0" inputmode="decimal" value="' +
 (privacyOn ? '' : (c ? c.amount : 100)) + '"' +
-(privacyOn ? ' placeholder="请输入每日金额（当前金额已隐藏）"' : '') + '></div>' +
-'<div class="field"><label>扣款账户 · 日常可用</label>' +
+(privacyOn ? ' placeholder="请输入定投金额（当前金额已隐藏）"' : '') + '></div>' +
+'<div class="field"><label for="dca-from">扣款账户 · 日常可用</label>' +
 '<select id="dca-from">' + opts(daily, fid) + '</select></div>' +
-'<div class="field"><label>转入账户 · 长期持有</label>' +
+'<div class="field"><label for="dca-to">转入账户 · 长期持有</label>' +
 '<select id="dca-to">' + opts(hold, tid) + '</select></div>' +
-'<div class="field"><label>扣款日历</label><select id="dca-cal">' +
-'<option value="weekday"' + (!c || c.weekdaysOnly ? ' selected' : '') + '>仅工作日（周一至周五）</option>' +
-'<option value="all"' + (c && !c.weekdaysOnly ? ' selected' : '') + '>每天（含周末）</option></select></div>' +
-'<div class="field"><label>状态</label><select id="dca-on">' +
+'<div class="field"><label for="dca-cal">定投周期</label><select id="dca-cal"' + (isNew ? '' : ' disabled') + '>' +
+'<option value="weekday"' + (calVal === 'weekday' ? ' selected' : '') + '>仅工作日（周一至周五）</option>' +
+'<option value="daily"' + (calVal === 'daily' ? ' selected' : '') + '>每天（含周末）</option>' +
+'<option value="weekly"' + (calVal === 'weekly' ? ' selected' : '') + '>每周固定日</option>' +
+'<option value="monthly"' + (calVal === 'monthly' ? ' selected' : '') + '>每月固定日</option>' +
+'<option value="quarterly"' + (calVal === 'quarterly' ? ' selected' : '') + '>每季固定日</option>' +
+'<option value="yearly"' + (calVal === 'yearly' ? ' selected' : '') + '>每年固定日</option>' +
+'</select></div>' +
+'<div class="field"><label for="dca-on">状态</label><select id="dca-on">' +
 '<option value="on"' + (!c || c.enabled ? ' selected' : '') + '>启用</option>' +
 '<option value="off"' + (c && !c.enabled ? ' selected' : '') + '>暂停</option></select></div>' +
-'<div class="field"><label>起始日' + (isFirst ? '' : '（已生效，不可修改）') + '</label>' +
-'<input type="date" id="dca-start" value="' + (isFirst ? today() : db.dca[0].effectiveFrom) + '"' +
-(isFirst ? '' : ' disabled') + '></div>' +
-'<span class="muted small" style="line-height:1.7">' +
-(isFirst
-? '起始日之前不会补算。填过去的日期，表示你确认那些天确实扣过款，系统会一次性补齐到今天。'
-: '本次修改从今天起生效，之前的金额保持不变；当天只按新金额结算一次，不会重复扣。') +
-'<br>脚本没打开期间的应扣工作日，会在下次打开时按日历补齐。' +
-'</span>';
-openModal(isFirst ? '开启每日定投' : '修改每日定投', body, async function(){
+startField +
+'<span class="muted small" id="dca-hint" style="line-height:1.7"></span>';
+openModal(isNew ? '添加定投计划' : '修改定投计划', body, async function(){
 var rawAmt = String(document.getElementById('dca-amt').value).trim();
-if (rawAmt === '' && isFirst){ alert('请填写每日扣款金额'); return false; }
+if (rawAmt === '' && isNew){ alert('请填写定投金额'); return false; }
 var v = rawAmt === '' ? c.amount : +rawAmt;
 if (isNaN(v) || v < 0){ alert('请填写有效金额（0 表示不扣款）'); return false; }
 var f = document.getElementById('dca-from').value;
 var t = document.getElementById('dca-to').value;
 if (f === t){ alert('扣款账户和转入账户不能相同'); return false; }
+var cal = document.getElementById('dca-cal').value;
+var periodic = cal === 'weekly' || cal === 'monthly' || cal === 'quarterly' || cal === 'yearly';
+var hasDay = cal === 'monthly' || cal === 'quarterly' || cal === 'yearly';
 var payload = {
 amount: v, fromId: f, toId: t,
-weekdaysOnly: document.getElementById('dca-cal').value === 'weekday',
+cycle: cal,
+note: (document.getElementById('dca-note-in').value || '').trim(),
+weekdaysOnly: cal === 'weekday',
 enabled: document.getElementById('dca-on').value === 'on'
 };
-if (isFirst) payload.startDate = document.getElementById('dca-start').value || today();
+if (periodic){
+if (isNew){
+var fv = String(document.getElementById('dca-first').value || '').trim();
+if (!fv){ alert('请选择首次定投日'); return false; }
+payload.startDate = fv;
+if (hasDay) payload.monthlyDay = +fv.slice(8, 10);
+} else if (hasDay){
+payload.monthlyDay = c.monthlyDay || (+rule.start.slice(8, 10));
+}
+}
+if (rule) payload.ruleId = rule.ruleId;
+if (isNew && isFirst && !periodic){
+payload.startDate = document.getElementById('dca-start').value || today();
+}
 try {
 await api('/api/dca', {method:'POST', body: payload});
 await reload();
-alert.success(isFirst ? '定投已开启，余额已按起始日结算。' : '配置已更新。');
+if (isNew) dcaScrollToLast();
+alert.success(isNew ? '定投计划已添加。' : '定投配置已更新。');
 } catch(e){
 alert.error(e.message || '保存失败');
 return false;
 }
 });
+var dcaCal = document.getElementById('dca-cal');
+var dcaFirst = document.getElementById('dca-first');
+if (dcaFirst) dcaFirst.addEventListener('change', syncDcaCal);
+if (dcaCal && isNew) dcaCal.addEventListener('change', syncDcaCal);
+syncDcaCal();
 }
-async function removeDca(){
+async function toggleDca(ruleId){
+var r = dcaRuleById(ruleId);
+if (!r) return;
+var c = r.current;
+if (!accountById(c.fromId) || !accountById(c.toId)){
+alert('配置关联的账户已被删除，请先点「编辑」重新指定。');
+return;
+}
+try {
+await api('/api/dca', {method:'POST', body:{
+ruleId: r.ruleId, amount: c.amount, fromId: c.fromId, toId: c.toId,
+weekdaysOnly: c.weekdaysOnly, monthlyDay: c.monthlyDay || 0,
+cycle: c.cycle || '', note: c.note || '', enabled: !c.enabled
+}});
+await reload();
+alert.success(c.enabled ? '已暂停该定投计划。' : '已启用该定投计划。');
+} catch(e){ alert.error(e.message || '操作失败'); }
+}
+async function removeDca(ruleId){
+var url = ruleId ? '/api/dca/' + encodeURIComponent(ruleId) : '/api/dca';
 var ok = await askConfirm(
-'清除后，此前所有自动定投都会从余额中消失，历史余额随之变化。建议先导出一份备份。',
-{title: '清除每日定投？', okLabel: '确认清除', danger: true}
+'删除后将停止后续自动定投；此前已经产生的定投转账流水会转为普通转账继续保留，历史账单与账户余额不受影响。',
+{title: ruleId ? '删除定投计划？' : '清除全部定投？', okLabel: '确认删除', danger: true}
 );
 if (!ok) return;
 try {
-await api('/api/dca', {method:'DELETE'});
+var res = await api(url, {method:'DELETE'});
 await reload();
-alert.success('定投配置已清除。');
-} catch(e){ alert.error('清除失败：' + e.message); }
+var saved = res && res.preserved ? '，已保留 ' + res.preserved + ' 笔历史定投流水' : '';
+alert.success('定投计划已删除' + saved + '。');
+} catch(e){ alert.error('删除失败：' + e.message); }
 }
 ;
-/* ================= 每日固定支出（多条规则） ================= */
+/* ================= 固定支出与订阅管理（多条规则） ================= */
 /* db.fixed 是所有规则的「版本合集」；按 ruleId 分组后，每组最后一条版本即该规则当前配置。
 后端按规则分组派生自动流水，因此同一天可以有多笔自动支出。 */
 function fixedRules(){
-var map = {}, order = [];
-db.fixed.forEach(function(v){
-var rid = v.ruleId || 'default';
-if (!map[rid]){ map[rid] = {ruleId:rid, versions:[]}; order.push(map[rid]); }
-map[rid].versions.push(v);
-});
-order.forEach(function(r){
-r.versions.sort(function(a,b){
-if (a.effectiveFrom !== b.effectiveFrom) return a.effectiveFrom < b.effectiveFrom ? -1 : 1;
-return (a.id || 0) - (b.id || 0);
-});
-r.start = r.versions[0].effectiveFrom;
-r.current = r.versions[r.versions.length - 1];
-});
-return order;
+return groupRuleVersions(db.fixed, 'default');
 }
 function fixedRuleById(ruleId){
 var out = null;
@@ -4610,8 +5142,9 @@ if (t.date >= bounds.from && t.date <= bounds.to){ st.mCount++; st.mTotal += t.a
 });
 return map;
 }
-function fxDots(){
-var el = document.getElementById('fixed-scroll'), box = document.getElementById('fixed-dots');
+function fxDots(scrollId, dotsId){
+var el = document.getElementById(scrollId || 'fixed-scroll');
+var box = document.getElementById(dotsId || 'fixed-dots');
 if (!el || !box) return;
 var items = el.querySelectorAll('.fx-item');
 if (items.length < 2){ box.innerHTML = ''; return; }
@@ -4629,17 +5162,20 @@ var cnt = document.getElementById('fixed-count');
 if (cnt) cnt.textContent = rules.length ? '共 ' + rules.length + ' 条' : '';
 if (!rules.length){
 box.innerHTML = '<div class="fx-empty" style="flex:1 1 100%">' +
-'未启用。点「+ 添加」设置一条自动扣款规则：通勤、午餐可每天或仅工作日扣，' +
-'房租可设为每月固定日（含未来的首次扣款日）。可以添加多条，卡片左右滑动查看。</div>';
+'未启用。点「+ 添加」设置自动扣款或订阅规则：通勤、午餐可每天或仅工作日扣，' +
+'房租、会员订阅可设每周、每月、每季或每年固定日（含未来首次扣款日）。</div>';
 document.getElementById('fixed-dots').innerHTML = '';
 box.onscroll = null;
 return;
 }
 var statsMap = fixedStatsMap(rules);
+var t0 = today();
 box.innerHTML = rules.map(function(r){
 var c = r.current, s = statsMap[r.ruleId];
 var acc = accountById(c.accountId), invalid = !acc;
-var future = !!(c.monthlyDay && r.start > today());
+var cyc = ruleCycleOf(c);
+var isPeriodic = cyc === 'weekly' || cyc === 'monthly' || cyc === 'quarterly' || cyc === 'yearly';
+var future = !!(isPeriodic && r.start > t0);
 var tag = future
 ? '<span class="tag tag-wait">待首次扣款</span>'
 : !c.enabled
@@ -4647,20 +5183,23 @@ var tag = future
 : invalid
 ? '<span class="tag tag-bad">账户失效</span>'
 : '<span class="tag tag-ok">运行中</span>';
-var freq = c.monthlyDay ? '每月 ' + c.monthlyDay + ' 号'
-: (c.weekdaysOnly ? '每个工作日' : '每天');
+var freq = ruleCycleLabel(c, r.start);
+var nextDt = (c.enabled && !invalid && c.amount > 0) ? nextRuleChargeDate(r, true) : '';
+var titleLine = c.note
+? '<div class="fx-name"><b>' + esc(c.note) + '</b><span class="tag tag-off">' + esc(c.category) + '</span></div>'
+: '';
 var top = '<div class="fx-top">' +
 '<span class="fx-amt">' + money(c.amount) + '</span>' +
-'<span class="muted">/ ' + freq + '</span>' + tag +
+'<span class="muted">/ ' + esc(freq) + '</span>' + tag +
 (c.reimbursable
 ? '<span class="tag tag-wait">报销</span>'
 : '') + '</div>';
-var meta = '<div class="fx-meta">' + esc(c.category) + ' · ' +
+var meta = '<div class="fx-meta">' + (c.note ? '' : esc(c.category) + ' · ') +
 esc(acc ? acc.name : '账户已删除') + '<br>' +
 '本期 ' + s.mCount + ' 笔 ' + money(s.mTotal) +
 ' · 累计 ' + s.count + ' 笔 ' + money(s.total) + '<br>' +
-(c.monthlyDay ? '首次 ' : '起始 ') + esc(r.start) +
-(s.last ? ' · 最近 ' + esc(s.last) : '') +
+(isPeriodic ? '首次 ' : '起始 ') + esc(r.start) +
+(nextDt ? ' · 下次 ' + esc(nextDt.slice(5)) : (s.last ? ' · 最近 ' + esc(s.last) : '')) +
 (future ? '<br>到首次扣款日之前不产生支出' : '') + '</div>';
 var warn = invalid
 ? '<div class="fx-meta" style="color:var(--red)">扣款账户已删除，期间不产生支出，请点「编辑」重新指定。</div>'
@@ -4671,17 +5210,17 @@ var foot = '<div class="fx-foot">' +
 (c.enabled ? '停用' : '启用') + '</button>' +
 '<button class="btn btn-sm btn-danger" data-act="fixed-del" data-id="' + esc(r.ruleId) + '">删除</button>' +
 '</div>';
-return '<div class="fx-item">' + top + meta + warn + foot + '</div>';
+return '<div class="fx-item">' + titleLine + top + meta + warn + foot + '</div>';
 }).join('');
-box.onscroll = fxDots;
-fxDots();
+box.onscroll = function(){ fxDots('fixed-scroll', 'fixed-dots'); };
+fxDots('fixed-scroll', 'fixed-dots');
 }
 function fxScrollToLast(){
 var el = document.getElementById('fixed-scroll');
 if (!el) return;
 if (window.requestAnimationFrame) requestAnimationFrame(function(){
 el.scrollLeft = el.scrollWidth;
-fxDots();
+fxDots('fixed-scroll', 'fixed-dots');
 });
 }
 /* 月付规则默认给「下个月 1 号」，房租一类的固定日通常从月初起算 */
@@ -4708,56 +5247,70 @@ return EX_CATS.map(function(k){
 return '<option value="' + k + '"' + (k === sel ? ' selected' : '') + '>' + k + '</option>';
 }).join('');
 }
-/* 周期：每天 / 仅工作日 / 每月固定日。
-首条每日规则可指定起始日补算历史；之后新增的每日规则从今天起；
-月付规则始终可指定未来的首次扣款日，到那天之前不产生任何支出。 */
-var calVal = c ? (c.monthlyDay ? 'monthly' : (c.weekdaysOnly ? 'weekday' : 'all')) : 'all';
+var calVal = c ? ruleCycleOf(c) : 'daily';
+var isPeriodicCur = calVal === 'weekly' || calVal === 'monthly' || calVal === 'quarterly' || calVal === 'yearly';
 var startField = isNew
 ? '<div class="field" id="fx-start-row"' + (isFirst ? '' : ' style="display:none"') + '>' +
-'<label>起始日</label><input type="date" id="fx-start" value="' + today() + '"></div>' +
+'<label for="fx-start">起始日</label><input type="date" id="fx-start" value="' + today() + '"></div>' +
 '<div class="field" id="fx-monthly-row" style="display:none">' +
-'<label>首次扣款日（之后每月这一天扣款）</label>' +
-'<input type="date" id="fx-first" value="' + nextMonthFirst() + '"></div>'
-: '<div class="field"><label>' + (c.monthlyDay ? '首次扣款日' : '起始日') +
+'<label for="fx-first">首次 / 下次扣款日</label>' +
+'<input type="date" id="fx-first" value="' + today() + '"></div>'
+: '<div class="field"><label>' + (isPeriodicCur ? '首次扣款日' : '起始日') +
 '（已生效，不可修改）</label>' +
 '<input type="date" value="' + esc(rule.start) + '" disabled></div>';
+var firstTouched = false;
 function syncCal(){
 var sel = document.getElementById('fx-cal');
 if (!sel) return;
-var monthly = sel.value === 'monthly';
+var val = sel.value;
+var periodic = val === 'weekly' || val === 'monthly' || val === 'quarterly' || val === 'yearly';
 var sr = document.getElementById('fx-start-row');
 var mr = document.getElementById('fx-monthly-row');
-if (sr) sr.style.display = (!monthly && isFirst) ? '' : 'none';
-if (mr) mr.style.display = monthly ? '' : 'none';
+if (sr) sr.style.display = (!periodic && isFirst) ? '' : 'none';
+if (mr) mr.style.display = periodic ? '' : 'none';
+var fi = document.getElementById('fx-first');
+if (fi && isNew && !firstTouched){
+fi.value = val === 'monthly' ? nextMonthFirst() : today();
+}
 var h = document.getElementById('fx-hint');
 if (!h) return;
-h.textContent = monthly
-? (isNew
-? '从首次扣款日起，每月的这一天扣一笔（如房租）。当月没有这一天时顺延到月末；在此之前不产生支出。'
-: '每月 ' + c.monthlyDay + ' 号扣款；当月没有这一天时顺延到月末。')
-: isNew && isFirst
-? '起始日之前不会补算。填过去的日期，表示你确认那些天确实花过这笔钱，系统会一次性补齐到今天。'
-: isNew
-? '这条规则从今天起生效，不会补算之前的日期，已有余额与统计保持不变。'
-: '本次修改从今天起生效，之前的金额保持不变；当天只按新金额记一次，不会重复。';
+var firstVal = (fi && fi.value) || (rule && rule.start) || today();
+var pLabel = ruleCycleLabel({cycle: val, monthlyDay: +firstVal.slice(8, 10)}, firstVal);
+if (periodic){
+h.textContent = isNew
+? '将按「' + pLabel + '」周期扣款（首次 ' + firstVal + '）；月底缺号自动顺延月末，在此之前不产生支出。'
+: '按「' + ruleCycleLabel(c, rule.start) + '」自动扣款；本次修改从今天起生效，历史金额保持不变。';
+} else if (isNew && isFirst){
+h.textContent = '起始日之前不会补算。填过去的日期，表示你确认那些天确实花过这笔钱，系统会一次性补齐到今天。';
+} else if (isNew){
+h.textContent = '这条规则从今天起生效，不会补算之前的日期，已有余额与统计保持不变。';
+} else {
+h.textContent = '本次修改从今天起生效，之前的金额保持不变；当天只按新金额记一次，不会重复。';
+}
 }
 var body =
-'<div class="field"><label>每次扣款金额 (¥)</label>' +
+'<div class="field"><label for="fx-note">名称 / 备注（可选，支持 #标签）</label>' +
+'<input type="text" id="fx-note" maxlength="40" inputmode="text" placeholder="如：房租、地铁通勤、视频会员 #订阅" value="' +
+esc(c ? (c.note || '') : '') + '"></div>' +
+'<div class="field"><label for="fx-amt">每次扣款金额 (¥)</label>' +
 '<input type="number" id="fx-amt" step="0.01" min="0" inputmode="decimal" value="' +
 (privacyOn ? '' : (c ? c.amount : 10)) + '"' +
 (privacyOn ? ' placeholder="请输入每次扣款金额（当前金额已隐藏）"' : '') + '></div>' +
-'<div class="field"><label>分类</label><select id="fx-cat">' + opts(cat) + '</select></div>' +
-'<div class="field"><label>扣款账户 · 日常可用</label><select id="fx-acct">' +
+'<div class="field"><label for="fx-cat">分类</label><select id="fx-cat">' + opts(cat) + '</select></div>' +
+'<div class="field"><label for="fx-acct">扣款账户 · 日常可用</label><select id="fx-acct">' +
 daily.map(function(a){
 return '<option value="' + esc(a.id) + '"' + (a.id === aid ? ' selected' : '') + '>' + esc(a.name) + '</option>';
 }).join('') + '</select></div>' +
-'<div class="field"><label>扣款周期</label><select id="fx-cal"' + (isNew ? '' : ' disabled') + '>' +
-'<option value="all"' + (calVal === 'all' ? ' selected' : '') + '>每天（含周末）</option>' +
+'<div class="field"><label for="fx-cal">扣款周期</label><select id="fx-cal"' + (isNew ? '' : ' disabled') + '>' +
+'<option value="daily"' + (calVal === 'daily' ? ' selected' : '') + '>每天（含周末）</option>' +
 '<option value="weekday"' + (calVal === 'weekday' ? ' selected' : '') + '>仅工作日（周一至周五）</option>' +
-'<option value="monthly"' + (calVal === 'monthly' ? ' selected' : '') + '>每月固定日（如房租）</option>' +
+'<option value="weekly"' + (calVal === 'weekly' ? ' selected' : '') + '>每周固定日（如周会员/买菜）</option>' +
+'<option value="monthly"' + (calVal === 'monthly' ? ' selected' : '') + '>每月固定日（如房租/月付订阅）</option>' +
+'<option value="quarterly"' + (calVal === 'quarterly' ? ' selected' : '') + '>每季固定日（每 3 个月）</option>' +
+'<option value="yearly"' + (calVal === 'yearly' ? ' selected' : '') + '>每年固定日（如年费/车险）</option>' +
 '</select></div>' +
 (isNew ? '' : '<span class="muted small" style="line-height:1.7">扣款周期已生效，如需更换请删除这条规则后重新添加。</span>') +
-'<div class="field"><label>状态</label><select id="fx-on">' +
+'<div class="field"><label for="fx-on">状态</label><select id="fx-on">' +
 '<option value="on"' + (!c || c.enabled ? ' selected' : '') + '>启用</option>' +
 '<option value="off"' + (c && !c.enabled ? ' selected' : '') + '>停用</option></select></div>' +
 '<div class="field"><label style="flex-direction:row;align-items:center;gap:7px;cursor:pointer;color:var(--text)">' +
@@ -4767,33 +5320,36 @@ startField +
 '<span class="muted" id="fx-hint" style="font-size:11.5px;line-height:1.7;display:block"></span>' +
 '<span class="muted" style="font-size:11.5px;line-height:1.7;display:block;margin-top:6px">' +
 '自动支出计入本期支出与分类统计、显示在明细里（可逐条删除某一天），净资产随之减少。</span>';
-openModal(isNew ? '添加固定支出规则' : '修改固定支出规则', body, async function(){
+openModal(isNew ? '添加固定支出 / 订阅' : '修改固定支出 / 订阅', body, async function(){
 var raw = String(document.getElementById('fx-amt').value).trim();
 if (raw === '' && isNew){ alert('请填写每次扣款金额'); return false; }
 var v = raw === '' ? c.amount : +raw;
 if (isNaN(v) || v < 0){ alert('请填写有效金额（0 表示不记录）'); return false; }
 var cal = document.getElementById('fx-cal').value;
-var monthly = cal === 'monthly';
+var periodic = cal === 'weekly' || cal === 'monthly' || cal === 'quarterly' || cal === 'yearly';
+var hasDay = cal === 'monthly' || cal === 'quarterly' || cal === 'yearly';
 var payload = {
 amount: v,
 accountId: document.getElementById('fx-acct').value,
 category: document.getElementById('fx-cat').value,
+cycle: cal,
+note: (document.getElementById('fx-note').value || '').trim(),
 weekdaysOnly: cal === 'weekday',
 enabled: document.getElementById('fx-on').value === 'on',
 reimbursable: document.getElementById('fx-reimb').checked
 };
-if (monthly){
+if (periodic){
 if (isNew){
 var first = String(document.getElementById('fx-first').value || '').trim();
 if (!first){ alert('请选择首次扣款日'); return false; }
-payload.monthlyDay = +first.slice(8,10);
 payload.startDate = first;
-} else {
-payload.monthlyDay = c.monthlyDay;
+if (hasDay) payload.monthlyDay = +first.slice(8, 10);
+} else if (hasDay){
+payload.monthlyDay = c.monthlyDay || (+rule.start.slice(8, 10));
 }
 }
 if (rule) payload.ruleId = rule.ruleId;
-if (isNew && isFirst && !monthly){
+if (isNew && isFirst && !periodic){
 payload.startDate = document.getElementById('fx-start').value || today();
 }
 try {
@@ -4801,7 +5357,7 @@ await api('/api/fixed', {method:'POST', body: payload});
 await reload();
 if (isNew) fxScrollToLast();
 alert.success(isNew
-? (monthly ? '已添加，从 ' + payload.startDate + ' 起每月扣一笔。'
+? (periodic ? '已添加，按「' + ruleCycleLabel(payload, payload.startDate) + '」自动扣款。'
 : isFirst ? '固定支出已开启，余额已按起始日结算。'
 : '已添加，从今天起自动记一笔。')
 : '配置已更新。');
@@ -4811,6 +5367,8 @@ return false;
 }
 });
 var calSel = document.getElementById('fx-cal');
+var firstEl = document.getElementById('fx-first');
+if (firstEl) firstEl.addEventListener('change', function(){ firstTouched = true; syncCal(); });
 if (calSel && isNew) calSel.addEventListener('change', syncCal);
 syncCal();
 }
@@ -4826,8 +5384,8 @@ try {
 await api('/api/fixed', {method:'POST', body:{
 ruleId: r.ruleId, amount: c.amount, accountId: c.accountId,
 category: c.category, weekdaysOnly: c.weekdaysOnly,
-monthlyDay: c.monthlyDay || 0, enabled: !c.enabled,
-reimbursable: !!c.reimbursable
+monthlyDay: c.monthlyDay || 0, cycle: c.cycle || '', note: c.note || '',
+enabled: !c.enabled, reimbursable: !!c.reimbursable
 }});
 await reload();
 alert.success(c.enabled ? '已停用，从今天起不再扣款。' : '已启用，从今天起恢复扣款。');
@@ -5423,6 +5981,10 @@ var ACTIONS = {
 'fixed-edit': openFixedModal,
 'fixed-toggle': toggleFixed,
 'fixed-del': removeFixed,
+'dca-edit': openDcaModal,
+'dca-toggle': toggleDca,
+'dca-del': removeDca,
+'ov-upcoming': function(){ if (typeof openUpcomingModal === 'function') openUpcomingModal(); },
 'auto-delete': function(id, el){
 return delAutoTx(id, el ? el.getAttribute('data-date') : '');
 },
@@ -5534,6 +6096,12 @@ ledScheduleFilter(e, type === 'input' && t.tagName === 'INPUT');
 });
 });
 document.getElementById('ana-period').addEventListener('change', renderAnalysis);
+(function(){
+var ts = document.getElementById('tag-scope');
+if (ts) ts.addEventListener('change', function(){
+if (typeof renderTagPanel === 'function') renderTagPanel();
+});
+})();
 cpInit();
 (async function boot(){
 var errBox = document.getElementById('boot-error');
@@ -5758,6 +6326,45 @@ if (!dl) return;
 dl.innerHTML = noteSuggestions(40).map(function(n){
 return '<option value="' + esc(n) + '"></option>';
 }).join('');
+}
+function toggleNoteTag(val, tag){
+var raw = String(val || '');
+var re = new RegExp('(?:^|\\s)#' + tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?=$|\\s|[，,。.;；！!？?、()（）【】\\[\\]])', 'g');
+if (re.test(raw)){
+return raw.replace(re, ' ').replace(/\s{2,}/g, ' ').trim();
+}
+return (raw.trim() ? raw.trim() + ' ' : '') + '#' + tag;
+}
+function renderTagPicker(inputId, boxId, onChanged){
+var inp = document.getElementById(inputId), box = document.getElementById(boxId);
+if (!inp || !box) return;
+var tags = typeof allKnownTags === 'function' ? allKnownTags(8) : [];
+if (!tags.length){
+box.innerHTML = '<span class="tag-picker-hint">备注支持 #标签（如 #旅行、#搬家），可在分析页按专项事件聚合统计</span>';
+return;
+}
+function paint(){
+var active = typeof extractTags === 'function' ? extractTags(inp.value) : [];
+box.innerHTML = '<span class="tag-picker-lab">标签</span>' + tags.map(function(t){
+var on = active.indexOf(t) >= 0;
+return '<button type="button" class="tag-pick-chip' + (on ? ' on' : '') + '" data-pick-tag="' + esc(t) + '">#' + esc(t) + '</button>';
+}).join('');
+}
+paint();
+if (!box.dataset.tagBound){
+box.dataset.tagBound = '1';
+box.addEventListener('click', function(e){
+var btn = e.target && e.target.closest ? e.target.closest('[data-pick-tag]') : null;
+if (!btn) return;
+var tag = btn.getAttribute('data-pick-tag');
+inp.value = toggleNoteTag(inp.value, tag);
+paint();
+if (typeof onChanged === 'function') onChanged();
+});
+if (inp.addEventListener){
+inp.addEventListener('input', paint);
+}
+}
 }
 var QUICK_KEY = 'jz_quick_templates';
 var QK_CACHE = [], quickBusy = false;
@@ -6021,11 +6628,11 @@ return '<button type="button" aria-pressed="' + (c === cat) + '" class="cat-pill
 catIcon(c) + '<span>' + esc(c) + '</span></button>';
 }).join('') + '</div></div>' +
 '<details class="qk-details"><summary><span>备注、账户与日期</span><span id="qk-details-summary"></span></summary><div class="qk-fields">' +
-'<div class="field"><label for="qk-note">备注 (可选)</label>' +
-'<input id="qk-note" type="text" maxlength="60" inputmode="text" list="qk-notes" placeholder="如：午饭" value="' + esc(p.note || '') + '">' +
+'<div class="field"><label for="qk-note">备注 (可选，支持 #标签)</label>' +
+'<input id="qk-note" type="text" maxlength="60" inputmode="text" list="qk-notes" placeholder="如：午饭 #聚餐" value="' + esc(p.note || '') + '">' +
 '<datalist id="qk-notes">' + noteSuggestions(30).map(function(n){
 return '<option value="' + esc(n) + '"></option>';
-}).join('') + '</datalist></div>' +
+}).join('') + '</datalist><div class="tag-picker" id="qk-tag-picker"></div></div>' +
 '<div class="grid two" style="gap:10px">' +
 '<div class="field"><label for="qk-acct">账户</label><select id="qk-acct">' +
 accs.map(function(a){
@@ -6099,6 +6706,7 @@ syncPreview();
 syncDetails();
 });
 }
+renderTagPicker('qk-note', 'qk-tag-picker', syncDetails);
 document.getElementById('qk-acct').addEventListener('change', syncDetails);
 document.getElementById('qk-date').addEventListener('change', syncDetails);
 }
@@ -6146,12 +6754,22 @@ var left = daysBetween(today(),bounds.to) + 1;
 var html = '';
 if (b.total > 0){
 var r = m.expense / b.total, remain = b.total - m.expense;
+var up = typeof calcUpcomingPeriod === 'function' ? calcUpcomingPeriod(bounds) : {fixedTotal:0};
+var bdSummary = '';
+if (privacyOn){
+bdSummary = PRIVACY_MASK;
+} else if (remain < 0){
+bdSummary = '已超支 <b class="over">' + money(-remain) + '</b>';
+} else if (up.fixedTotal > 0){
+var safeRem = remain - up.fixedTotal;
+bdSummary = '还剩 <b>' + money(remain) + '</b> · 扣待扣固定 ' + money(up.fixedTotal) + ' 后余 <b>' +
+money(safeRem) + '</b>（日均 ' + money(Math.max(0, safeRem / left)) + '）';
+} else {
+bdSummary = '还剩 <b>' + money(remain) + '</b> · 剩余 ' + left + ' 天，日均可花 ' + money(remain / left);
+}
 html += '<div class="bd-row bd-main ' + bdLevel(r) + '"><div class="bd-top"><span class="nm">总预算</span>' +
 '<span class="amt">' + money(m.expense) + ' / ' + money(b.total) + '</span></div>' + bdBar(r) +
-'<div class="bd-sum">' + (privacyOn ? PRIVACY_MASK
-: (remain >= 0
-? '还剩 <b>' + money(remain) + '</b> · 剩余 ' + left + ' 天，日均可花 ' + money(remain / left)
-: '已超支 <b class="over">' + money(-remain) + '</b>')) + '</div></div>';
+'<div class="bd-sum">' + bdSummary + '</div></div>';
 }
 var keys = Object.keys(b.cats).sort(function(x, y){
 return (m.byCat[y] || 0) / b.cats[y] - (m.byCat[x] || 0) / b.cats[x];
@@ -7045,6 +7663,102 @@ body.innerHTML =
 '</div>' +
 latteHtml;
 }
+function tagScopeBounds(){
+var sel = document.getElementById('tag-scope');
+var mode = sel ? (sel.value || 'all') : 'all';
+var t0 = today();
+if (mode === 'period'){
+var b = periodBounds();
+return {mode:mode, from:b.from, to:b.to, label:ovGetCycleMode() === 'payday' ? '本期' : '本月'};
+}
+if (mode === '90d'){
+return {mode:mode, from:shiftDate(t0, -89), to:t0, label:'近 90 天'};
+}
+return {mode:'all', from:'', to:t0, label:'全部时间'};
+}
+function renderTagPanel(){
+var body = document.getElementById('tag-body');
+if (!body) return;
+if (privacyOn){
+body.innerHTML = '<div class="tag-empty">隐私模式已隐藏 #标签 专项统计，点右上角眼睛显示金额后可查看各事件花费。</div>';
+return;
+}
+var scope = tagScopeBounds();
+var list = typeof collectTagStats === 'function' ? collectTagStats(scope.from, scope.to) : [];
+if (!list.length){
+body.innerHTML = '<div class="tag-empty">在记账或固定规则备注中加入 <b>#标签</b>（如 <code>#日本旅行</code>、<code>#搬家</code>、<code>#养猫</code>），即可跨月份聚合整个事件的总花销与明细。</div>';
+return;
+}
+var maxExp = Math.max.apply(null, list.map(function(g){ return g.expense; }).concat([1]));
+body.innerHTML = '<div class="tag-ev-list">' + list.map(function(g){
+var span = g.firstDate === g.lastDate ? g.firstDate.slice(5) : (g.firstDate.slice(5) + ' ~ ' + g.lastDate.slice(5));
+var pct = g.expense > 0 ? Math.max(4, Math.round(g.expense / maxExp * 100)) : 0;
+var topCats = g.cats.slice(0, 2).map(function(c){ return c.cat; }).join(' · ');
+var subParts = [g.count + ' 笔', g.spanDays + ' 天'];
+if (topCats) subParts.push(topCats);
+if (g.income > 0) subParts.push('回款 ' + moneyShort(g.income) + ' · 净 ' + moneyShort(g.net));
+return '<button type="button" class="tag-ev-item" data-act="tag-detail" data-id="' + esc(g.tag) + '">' +
+'<div class="tag-ev-top">' +
+'<span class="tag-ev-badge">#' + esc(g.tag) + '</span>' +
+'<span class="tag-ev-span">' + esc(span) + '</span>' +
+'<b class="tag-ev-amt">' + moneyShort(g.expense) + '</b>' +
+'</div>' +
+'<div class="tag-ev-sub">' + esc(subParts.join(' · ')) + '</div>' +
+'<div class="tag-ev-bar"><i style="width:' + pct + '%"></i></div>' +
+'</button>';
+}).join('') + '</div>';
+}
+function openTagDetailModal(tag, inPlace){
+if (privacyOn || !tag) return;
+var scope = tagScopeBounds();
+var list = typeof collectTagStats === 'function' ? collectTagStats(scope.from, scope.to) : [];
+var g = list.filter(function(x){ return x.tag === tag; })[0];
+if (!g && scope.mode !== 'all'){
+g = (collectTagStats('', today()) || []).filter(function(x){ return x.tag === tag; })[0];
+}
+var html = '';
+if (!g){
+html = emptyBox('当前范围内暂无 #' + esc(tag) + ' 的记录');
+} else {
+var avgDay = g.expense / g.spanDays;
+var catMax = g.cats.length ? (g.cats[0].amount || 1) : 1;
+var catHtml = g.cats.length
+? '<div class="expense-sec"><div class="expense-sec-hd"><span>分类构成</span><span class="muted small">' + g.cats.length + ' 个分类</span></div>' +
+'<div class="expense-groups">' + g.cats.slice(0, 6).map(function(c){
+var pct = g.expense > 0 ? Math.round(c.amount / g.expense * 100) : 0;
+var barW = Math.max(4, Math.round(c.amount / catMax * 100));
+return '<div class="expense-group-item"><div class="expense-group-row"><span>' + esc(c.cat) +
+' <small class="muted">' + pct + '%</small></span><strong>' + esc(money(c.amount)) + '</strong></div>' +
+'<div class="expense-bar"><i style="width:' + barW + '%;background:' + catColor(c.cat) + '"></i></div></div>';
+}).join('') + '</div></div>'
+: '';
+html = '<div class="expense-modal">' +
+'<div class="ai-kpi-grid">' +
+'<div class="ai-kpi"><span class="ai-kpi-lab">累计支出</span><b class="ai-kpi-val">' + moneyShort(g.expense) + '</b><span class="ai-kpi-sub">共 ' + g.expCount + ' 笔</span></div>' +
+'<div class="ai-kpi"><span class="ai-kpi-lab">事件跨度</span><b class="ai-kpi-val">' + g.spanDays + ' 天</b><span class="ai-kpi-sub">' + esc(g.firstDate.slice(5) + '~' + g.lastDate.slice(5)) + '</span></div>' +
+'<div class="ai-kpi"><span class="ai-kpi-lab">' + (g.income > 0 ? '净花费' : '日均花费') + '</span><b class="ai-kpi-val">' +
+moneyShort(g.income > 0 ? g.net : avgDay) + '</b><span class="ai-kpi-sub">' +
+(g.income > 0 ? '回款 ' + moneyShort(g.income) : '笔均 ' + money(g.expCount ? g.expense / g.expCount : 0)) + '</span></div>' +
+'</div>' +
+catHtml +
+'<div class="expense-sec">' +
+'<div class="expense-sec-hd"><span>相关流水（' + g.rows.length + ' 笔）</span>' +
+'<button type="button" class="btn btn-sm btn-primary" data-act="tag-quick" data-id="' + esc(tag) + '">＋ 记一笔</button></div>' +
+(typeof insRecordRows === 'function' ? insRecordRows(g.rows, 120, true) : '') +
+'</div>' +
+'</div>';
+}
+var title = '#' + tag + ' · 专项事件';
+if (inPlace){
+var box = document.getElementById('modal-body'), top = box ? box.scrollTop : 0;
+document.getElementById('modal-title').textContent = title;
+if (box){ box.innerHTML = html; box.scrollTop = top; }
+return;
+}
+openModal(title, html, function(){ return true; }, '关闭', true);
+var mask = document.getElementById('modal-mask');
+if (mask) mask.tagDetail = tag;
+}
 var WISH_KEY = 'jz_wishlist';
 function loadWishlist(){
 try {
@@ -7302,6 +8016,13 @@ box.scrollTop = 0;
 ACTIONS['hm-day'] = function(id, el){
 var d = el ? el.getAttribute('data-date') : '';
 if (d && typeof ledOpenDay === 'function') ledOpenDay(d);
+};
+ACTIONS['tag-detail'] = function(id){ openTagDetailModal(id); };
+ACTIONS['tag-quick'] = function(id){
+closeModal();
+if (typeof openQuickModal === 'function'){
+openQuickModal({note: id ? '#' + id + ' ' : ''});
+}
 };
 ACTIONS['wish-add'] = function(){ openWishModal(null); };
 ACTIONS['wish-edit'] = function(id){ openWishModal(id); };
