@@ -3748,6 +3748,9 @@ return c.size;
 CHANGELOG 第一条的 v 必须等于当前版本（release.py 会校验），
 所以「版本号」和「这次改了什么」永远不会对不上；只写用户看得懂的改动。 */
 var CHANGELOG = [
+{v:'180', date:'2026-12-09', items:[
+'优化数据页「版本更新」下方各卡片按钮与布局层次：升级为微圆角按钮、状态指示灯、备份功能磁贴与分组列表行，消除云同步网格留白'
+]},
 {v:'179', date:'2026-12-09', items:[
 '新增「云端加密同步」：本地 AES-256-GCM 端到端加密后一键推/拉至个人 GitHub 私有仓库（兼容 Secret Gist 与支持 CORS 的自定义 WebDAV），换机换浏览器安全恢复',
 '新增「增量合并（Merge）与冲突预览」：云端一键同步与本地 JSON 导入均支持按记录 ID 合并合账、逐条对比选择冲突项及防删账复活保护，隐私模式全程金额遮罩'
@@ -10416,16 +10419,34 @@ badge.className = 'sync-badge' + (ready ? ' on' : '');
 }
 if (!ready){
 st.textContent = '账本先在手机本地 AES-256-GCM 加密，再上传到你自己的 GitHub 私有仓库（或 Gist / WebDAV），换机换浏览器也能安全同步与合账。';
-acts.innerHTML = '<button type="button" class="btn btn-primary" data-act="sync-config">配置云同步</button>';
+acts.innerHTML =
+'<button type="button" class="data-btn data-btn-primary data-btn-full" data-act="sync-config">' +
+'<svg class="data-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg>' +
+'<span>配置云端加密同步</span>' +
+'</button>';
 return;
 }
 var target = cfg.provider === 'github-repo' ? cfg.repo : (cfg.provider === 'github-gist' ? (cfg.gistId ? 'Gist ' + cfg.gistId.slice(0, 8) : '自动匹配 Gist') : '自定义 WebDAV');
 st.textContent = (cfg.lastSyncAt ? ('上次同步：' + fmtSyncTime(cfg.lastSyncAt)) : '已配置 · 尚未同步') + ' · ' + target;
 acts.innerHTML =
-'<button type="button" class="btn btn-primary sync-main-btn" data-act="sync-smart"' + (syncBusy ? ' disabled' : '') + '>' + (syncBusy ? '同步中…' : '一键同步') + '</button>' +
-'<button type="button" class="btn" data-act="sync-push"' + (syncBusy ? ' disabled' : '') + '>仅上传</button>' +
-'<button type="button" class="btn" data-act="sync-pull"' + (syncBusy ? ' disabled' : '') + '>仅拉取</button>' +
-'<button type="button" class="btn" data-act="sync-config"' + (syncBusy ? ' disabled' : '') + '>设置</button>';
+'<button type="button" class="data-btn data-btn-primary data-btn-full sync-main-btn" data-act="sync-smart"' + (syncBusy ? ' disabled' : '') + '>' +
+'<svg class="data-ic' + (syncBusy ? ' is-spin' : '') + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>' +
+'<span>' + (syncBusy ? '正在同步…' : '一键同步') + '</span>' +
+'</button>' +
+'<div class="sync-sub-grid">' +
+'<button type="button" class="data-tool-btn" data-act="sync-push"' + (syncBusy ? ' disabled' : '') + '>' +
+'<svg class="data-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>' +
+'<span>仅上传</span>' +
+'</button>' +
+'<button type="button" class="data-tool-btn" data-act="sync-pull"' + (syncBusy ? ' disabled' : '') + '>' +
+'<svg class="data-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>' +
+'<span>仅拉取</span>' +
+'</button>' +
+'<button type="button" class="data-tool-btn" data-act="sync-config"' + (syncBusy ? ' disabled' : '') + '>' +
+'<svg class="data-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>' +
+'<span>同步设置</span>' +
+'</button>' +
+'</div>';
 }
 /* ---------- 配置弹窗（含快捷复制/粘贴配置码，方便换机） ---------- */
 function openConfigModal(){
