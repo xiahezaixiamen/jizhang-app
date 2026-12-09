@@ -1014,6 +1014,16 @@
     }
     if (!d.transactions) d = convertLegacyBackup(d);
     var accounts = d.accounts, txs = d.transactions;
+    // 直接调用导入接口时同样先验证，避免 put 静默覆盖相同主键。
+    [accounts, txs].forEach(function(rows, group){
+      var seen = new Map();
+      rows.forEach(function(row, i){
+        var id = clip(row && row.id, 40);
+        if (!id) return;
+        if (seen.has(id)) throw new Error((group ? '流水' : '账户') + '第 ' + seen.get(id) + ' 条和第 ' + (i + 1) + ' 条编号重复，请修正备份后重试');
+        seen.set(id, i + 1);
+      });
+    });
     var ids = Object.create(null);
     var parents = new Map();
     var accOps = [];

@@ -1873,7 +1873,11 @@ empty: !curMan.length
 });
 /* 6 · 近 30 天支出（滚动） */
 var byDay = {};
-d30.forEach(function(t){ byDay[t.date] = (byDay[t.date] || 0) + t.amount; });
+d30.forEach(function(t){
+var day = byDay[t.date] || (byDay[t.date] = {amount:0, count:0});
+day.amount += t.amount;
+day.count++;
+});
 var dayKeys = Object.keys(byDay).sort().reverse();
 out.push({
 lab:'近 30 天支出',
@@ -1884,8 +1888,7 @@ body: insHead('', '不含自然月边界，避免月初/月末对比失真；含
 insTable([{t:'日期'},{t:'笔数',num:true},{t:'当日合计',num:true}],
 dayKeys.map(function(d){
 return [insText(d.slice(5)),
-insCount(d30.filter(function(t){ return t.date === d; }).length),
-money(byDay[d])];
+insCount(byDay[d].count), money(byDay[d].amount)];
 })),
 empty: !d30.length
 });
@@ -3366,7 +3369,7 @@ return;
 }
 var m = ledMonthOf();
 if (!m) return;
-var y = ledMonthBody(m);
+var y = ledMonthBody(m, ledMonthPage && ledMonthPage.shown);
 document.getElementById('modal-title').textContent = y.title;
 document.getElementById('modal-body').innerHTML = y.body;
 }
@@ -3384,16 +3387,10 @@ var b = periodBounds(month);
 return allTx().filter(function(t){ return t.date >= b.from && t.date <= b.to; })
 .sort(function(x, y){ return x.date < y.date ? 1 : (x.date > y.date ? -1 : 0); });
 }
-function ledMonthBody(month){
-var rows = ledMonthRows(month), tot = {expense: 0, income: 0, transfer: 0};
-var daySum = {}, lines = '', lastDate = '';
-rows.forEach(function(t){
-var d = daySum[t.date] || (daySum[t.date] = {expense: 0, income: 0});
-if (t.type === 'expense'){ tot.expense += t.amount; d.expense += t.amount; }
-else if (t.type === 'income'){ tot.income += t.amount; d.income += t.amount; }
-else tot.transfer++;
-});
-rows.forEach(function(t){
+var ledMonthPage;
+function ledMonthLines(rows, daySum, start, end){
+var lines = '', lastDate = start ? rows[start - 1].date : '';
+rows.slice(start, end).forEach(function(t){
 var d = daySum[t.date];
 if (t.date !== lastDate){
 lastDate = t.date;
@@ -3405,12 +3402,34 @@ lines += '<div class="led-day"><span>' + esc(ledDateCn(t.date) + ' ' + ledWeekda
 }
 lines += ledRowHtml(t);
 });
+return lines;
+}
+function ledMonthMore(){
+if (!ledMonthOf() || !ledMonthPage) return;
+var p = ledMonthPage, end = Math.min(p.shown + LED_PAGE, p.rows.length);
+document.getElementById('led-month-lines').insertAdjacentHTML('beforeend', ledMonthLines(p.rows, p.daySum, p.shown, end));
+p.shown = end;
+document.getElementById('led-month-more').hidden = end >= p.rows.length;
+}
+function ledMonthBody(month, limit){
+var rows = ledMonthRows(month), tot = {expense: 0, income: 0, transfer: 0};
+var daySum = {};
+rows.forEach(function(t){
+var d = daySum[t.date] || (daySum[t.date] = {expense: 0, income: 0});
+if (t.type === 'expense'){ tot.expense += t.amount; d.expense += t.amount; }
+else if (t.type === 'income'){ tot.income += t.amount; d.income += t.amount; }
+else tot.transfer++;
+});
+var end = Math.min(limit || LED_PAGE, rows.length);
+ledMonthPage = {rows:rows, daySum:daySum, shown:end};
+var lines = ledMonthLines(rows, daySum, 0, end);
 var net = tot.income - tot.expense, tone = privacyOn ? 'flat' : ledNetTone(net);
 var netTxt = privacyOn ? PRIVACY_MASK : ((net >= 0 ? '+' : '−') + num(Math.abs(net)));
 var body = rows.length
 ? '<div class="muted" style="font-size:11.5px;margin:0 0 6px">' +
 '点击记录可编辑或删除；带「自动」标签的记录点击可排除当天。</div>' +
-'<div class="day-lines">' + lines + '</div>'
+'<div class="day-lines" id="led-month-lines">' + lines + '</div>' +
+(end < rows.length ? '<button type="button" id="led-month-more" class="btn btn-sm" data-act="led-month-more">显示更多</button>' : '')
 : '<div class="day-empty">这期还没有记录。</div>';
 body += '<div class="day-sum">' +
 '<span><span class="lbl">支出</span> −' + money(tot.expense) + '</span>' +
@@ -3424,9 +3443,9 @@ title: periodTitle(month) + (ovGetCycleMode() === 'payday' ? ' · 本期明细' 
 body: body
 };
 }
-function ledOpenMonth(month){
+function ledOpenMonth(month, limit){
 var m = month || ledCalMonth || periodKey();
-var x = ledMonthBody(m);
+var x = ledMonthBody(m, limit);
 openModal(x.title, x.body, function(){ return true; }, '关闭', true);
 var mask = document.getElementById('modal-mask');
 if (mask) mask.dataset.month = m;
@@ -3444,7 +3463,7 @@ modalReturn = function(){
 if (ctx.kind === 'category') showSpendCategory(ctx);
 else if (ctx.kind === 'tag' && typeof openTagDetailModal === 'function') openTagDetailModal(ctx.key);
 else if (ctx.kind === 'day') ledOpenDay(ctx.key);
-else ledOpenMonth(ctx.key);
+else ledOpenMonth(ctx.key, ledMonthPage && ledMonthPage.shown);
 box.scrollTop = top;
 };
 }
@@ -4145,6 +4164,11 @@ return c.size;
 CHANGELOG 第一条的 v 必须等于当前版本（release.py 会校验），
 所以「版本号」和「这次改了什么」永远不会对不上；只写用户看得懂的改动。 */
 var CHANGELOG = [
+{v:'182', date:'2026-12-09', items:[
+'云同步可确认固定支出规则的删除，并保留理财账户归属；重复编号的备份会在导入前提示冲突位置',
+'离线更新现在先校验首页和脚本，升级中断时仍可使用旧版；隐私模式下只改备注可保留原金额',
+'花销分析发送前可选分类汇总或含备注的明细；整期账单分批显示，近 30 天统计减少重复计算'
+]},
 {v:'181', date:'2026-12-09', items:[
 '固定支出新增「到期日 / 总期数」设置，分期结清后自动停止扣款并展示剩余期数',
 '总览安全日均额度升级为稳健现金流预测：结合固定待扣与过去 30 天日常均值，自动剔除大额分期/异常单笔支出，并支持按工作日/周末分别估算与手动恢复计入',
@@ -5218,10 +5242,9 @@ esc(a.name) + (a.archived ? '（已归档）' : '') + '</option>';
 function openTxModal(id){
 var t = db.transactions.filter(function(x){ return x.id === id; })[0];
 if (!t) return;
-/* 隐私态下预填金额等于把数字写在屏幕上，这里清空并要求重新输入
-（与「更新余额」「定投设置」两个弹窗保持一致） */
-var amtVal = privacyOn ? '' : t.amount;
-var ph = privacyOn ? '重新输入金额' : '';
+var masked = privacyOn;
+var amtVal = masked ? '' : t.amount;
+var ph = masked ? '留空保留原金额' : '';
 var body = '<div class="field"><label>日期</label>' +
 '<input type="date" id="et-date" value="' + t.date + '"></div>';
 if (t.type === 'transfer'){
@@ -5231,7 +5254,7 @@ body += '<div class="field"><label>金额 (¥)</label>' +
 '<div class="field"><label>转到</label><select id="et-to">' + acctOptions(t.toAccountId) + '</select></div>';
 } else if (t.type === 'adjust'){
 body += '<div class="field"><label>调整额 (¥，可负)</label>' +
-'<input type="number" id="et-amount" step="0.01" inputmode="decimal" value="' + amtVal + '"></div>' +
+'<input type="number" id="et-amount" step="0.01" inputmode="decimal" value="' + amtVal + '" placeholder="' + ph + '"></div>' +
 '<div class="field"><label>账户</label><select id="et-from">' + acctOptions(t.accountId) + '</select></div>';
 } else {
 body += '<div class="field"><label>金额 (¥)</label>' +
@@ -5249,9 +5272,11 @@ body += '<div class="field"><label>备注 (可选，支持 #标签)</label>' +
 var titles = {expense: '编辑支出', income: '编辑收入',
 transfer: '编辑转账', adjust: '编辑余额调整'};
 openModal(titles[t.type] || '编辑记录', body, async function(){
-var raw = String(document.getElementById('et-amount').value).trim();
-if (raw === ''){ alert('请填写金额'); return false; }
-var amt = +raw;
+var input = document.getElementById('et-amount');
+var raw = String(input.value).trim();
+if (input.validity && input.validity.badInput){ alert('请填写有效金额'); return false; }
+if (raw === '' && !masked){ alert('请填写金额'); return false; }
+var amt = raw === '' ? t.amount : +raw;
 if (isNaN(amt)){ alert('请填写有效金额'); return false; }
 var payload = {
 date: document.getElementById('et-date').value,
@@ -6304,6 +6329,15 @@ download('记账-' + kind + '-' + today() + '.csv', '\ufeff' + csv, 'text/csv;ch
 function importJSON(){
 document.getElementById('import-file').click();
 }
+function checkBackupIds(rows, label){
+var seen = new Map();
+(rows || []).forEach(function(row, i){
+var id = String(row && row.id != null ? row.id : '').trim().slice(0, 40);
+if (!id) return;
+if (seen.has(id)) throw new Error(label + '第 ' + seen.get(id) + ' 条和第 ' + (i + 1) + ' 条编号重复，请修正备份后重试');
+seen.set(id, i + 1);
+});
+}
 function readBackup(d){
 var data = d && (d.data || d);
 if (!data || !Array.isArray(data.accounts)) throw new Error('无法识别账本备份格式');
@@ -6313,6 +6347,8 @@ if ((legacy && !['expenses','snapshots','flows'].some(function(k){ return k in d
 fields.some(function(k){ return k in data && !Array.isArray(data[k]); })){
 throw new Error('无法识别账本备份格式');
 }
+checkBackupIds(data.accounts, '账户');
+checkBackupIds(data.transactions, '流水');
 if (d.version === 5 && d.data && d.exported_at && !legacy){
 data.transactions.forEach(function(t){
 if (t && t.type === 'expense' && t.accountId === '') t.legacyUnassigned = true;
@@ -6529,6 +6565,7 @@ var ACTIONS = {
 return delAutoTx(id, el ? el.getAttribute('data-date') : '');
 },
 'led-more': ledMore,
+'led-month-more': ledMonthMore,
 'led-clear': ledClearFilters,
 'led-day': function(id, el){ ledSelectDate(el ? el.getAttribute('data-date') : ''); },
 'clear-cache': clearAppCache,
@@ -9171,7 +9208,7 @@ return message && message.content;
 }
 async function analyzeExpenses(question, summaryData, controller){
 var prompt = [
-'根据提供的脱敏支出汇总与周期明细，用清晰易读的 Markdown 格式回答用户问题。',
+'根据提供的分类汇总及用户选发的明细，用清晰易读的 Markdown 格式回答用户问题。',
 '排版要求：',
 '1. 用简短的 ### 小标题分段（如「### 核心结论」「### 支出明细亮点」「### 建议」），不要把大段文字挤在一起；',
 '2. 要点拆成 - 列表项，关键金额、分类与结论用 **加粗** 突出；',
@@ -9853,6 +9890,15 @@ aiHtml = '<div class="expense-sec"><div class="expense-sec-hd"><span>分析结�
 '<div class="expense-loading-tip"><span class="upd-dot"></span>正在生成分析结论…</div>' +
 '</div>';
 }
+if (state.analysisFilter && !state.aiAnswer && !analyzing){
+var count = Math.min(500, matches.rows.length);
+aiHtml = '<div class="expense-sec"><b>发送给 DeepSeek 分析</b><p>仅汇总会发送问题、时段、' +
+matches.rows.length + ' 笔支出的总额和各分类笔数、金额。</p><p>附明细还会发送 ' +
+count + ' 笔的日期、分类、金额与备注前 40 字' +
+(matches.rows.length > 500 ? '，另附金额最高的 10 笔' : '') + '。</p>' +
+'<button type="button" class="btn btn-primary btn-sm" data-act="expense-ai-summary">仅发送分类汇总</button> ' +
+'<button type="button" class="btn btn-sm" data-act="expense-ai-details">发送汇总和明细</button></div>';
+}
 var html = '<div class="expense-modal">' +
 '<div class="expense-summary">' +
 tagsHtml +
@@ -9871,34 +9917,55 @@ followupFormHtml('继续追问…', !!analyzing) +
 state.shown = 0;
 return openExpenseModal(state.aiAnswer || analyzing ? '花销分析' : '花销查询', html, showMore);
 }
-function buildAnalysisData(f, matches){
-var cap = 500;
-var pack = function(t){ return [t.date, t.category || '其他', t.amount, (t.note || '').slice(0, 40)]; };
-var rows = matches.rows.length <= cap ? matches.rows.map(pack) : matches.rows.slice(0, cap).map(pack);
-var catGroups = matches.groups;
-if (!catGroups){
-var map = new Map();
-matches.rows.forEach(function(t){
-var name = t.category || '其他';
-var cur = map.get(name) || {name:name, count:0, cents:0};
-cur.count += 1; cur.cents += Math.round(t.amount * 100);
-map.set(name, cur);
-});
-catGroups = Array.from(map.values()).sort(function(a,b){ return b.cents - a.cents; })
-.map(function(g){ return {name:g.name, count:g.count, total:g.cents/100}; });
-}
+function buildAnalysisData(f, matches, details){
 var data = {
-从:f.from, 至:f.to, 总笔数:matches.rows.length, 总金额:matches.total,
-剔除公司报销:excludeReimb,
-分类汇总:catGroups.map(function(g){ return {分类:g.name, 笔数:g.count, 金额:g.total}; }),
-明细列:['日期','分类','金额','备注'],
-明细:rows
+从:f.from, 至:f.to, 总笔数:matches.rows.length, 总金额:matches.total, 剔除公司报销:excludeReimb,
+分类汇总:computeCategoryGroups(matches.rows).map(function(g){ return {分类:g.name, 笔数:g.count, 金额:g.total}; })
 };
-if (matches.rows.length > cap){
-data.样本说明 = '总笔数超过' + cap + '条，明细为最近' + cap + '笔，另附大额前10笔';
+if (!details) return data;
+function pack(t){ return [t.date, t.category || '其他', t.amount, (t.note || '').slice(0, 40)]; }
+data.明细列 = ['日期','分类','金额','备注'];
+data.明细 = matches.rows.slice(0, 500).map(pack);
+if (matches.rows.length > 500){
+data.样本说明 = '包含当前排序的前 500 笔，另附大额前 10 笔';
 data.大额前10笔 = matches.rows.slice().sort(function(a,b){ return b.amount - a.amount; }).slice(0, 10).map(pack);
 }
 return data;
+}
+async function analyzeMatches(details){
+sync();
+var state = search;
+if (!state || !state.analysisFilter || state.controller || privacyOn) return;
+var payload = buildAnalysisData(state.analysisFilter, state.matches, details);
+state.controller = new AbortController();
+renderMatchModal(state, true);
+sync();
+try {
+var sig = '';
+if (typeof crypto !== 'undefined' && crypto.subtle){
+var bytes = new TextEncoder().encode(JSON.stringify([state.text, payload]));
+var digest = await crypto.subtle.digest('SHA-256', bytes);
+sig = Array.from(new Uint8Array(digest), function(b){ return b.toString(16).padStart(2,'0'); }).join('');
+}
+if (state !== search) return;
+var answer = sig && savedAnalyses.get(sig);
+if (!answer){
+answer = await deepseekBill.analyzeExpenses(state.text, payload, state.controller);
+sync();
+if (state !== search) return;
+if (sig) savedAnalyses.set(sig, answer);
+}
+state.aiAnswer = answer;
+result.innerHTML = '<button type="button" class="btn btn-sm" data-act="expense-open-modal">分析结果</button>';
+} catch(e){
+if (state === search) alert.error(e.message);
+} finally {
+if (state === search){
+state.controller = null;
+sync();
+if (state === search && document.getElementById('modal-mask').classList.contains('show')) renderMatchModal(state, false);
+}
+}
 }
 async function showMatches(state, f, text){
 var matches = lookup(f);
@@ -9930,21 +9997,8 @@ setStatus(summaryText, false);
 state.matches = matches;
 state.filters = filters;
 state.shown = 0;
-if (f.needAnalysis){
-var payload = buildAnalysisData(f, matches);
-var sig = JSON.stringify([scope(), text, matches.rows.length, matches.total, payload.明细.length]);
-var answer = savedAnalyses.get(sig);
-if (!answer){
-renderMatchModal(state, true);
-state.controller = new AbortController();
-sync();
-answer = await deepseekBill.analyzeExpenses(text, payload, state.controller);
-sync();
-if (search !== state) return;
-savedAnalyses.set(sig, answer);
-}
-state.aiAnswer = answer;
-}
+state.analysisFilter = f.needAnalysis ? f : null;
+state.aiAnswer = '';
 result.innerHTML = '<button type="button" class="btn btn-sm" data-act="expense-open-modal">' + (state.aiAnswer ? '分析结果' : '查询结果') + '</button>';
 renderMatchModal(state, false);
 }
@@ -10019,6 +10073,8 @@ await runQuery(state, text, false);
 document.getElementById('expense-search-form').addEventListener('submit', function(e){ e.preventDefault(); submit(); });
 question.addEventListener('input', function(){ clear(); sync(); });
 ACTIONS['expense-match-more'] = showMore;
+ACTIONS['expense-ai-summary'] = function(){ return analyzeMatches(false); };
+ACTIONS['expense-ai-details'] = function(){ return analyzeMatches(true); };
 ACTIONS['expense-open-modal'] = function(){
 sync();
 if (!search) return;
@@ -10040,8 +10096,6 @@ var TOMB_KEY = 'jz_sync_tombstones';
 var DEFAULT_FILE = 'jizhang-sync.enc.json';
 var KDF_ITER = 200000;
 var ENVELOPE_FMT = 'jizhang-enc-v1';
-var TOMB_MAX = 300;
-var TOMB_DAYS = 90;
 var syncBusy = false;
 var sessionPass = '';
 /* ---------- 基础工具（严格 UTF-8 / 分块 Base64，避免大账本栈溢出） ---------- */
@@ -10174,23 +10228,16 @@ var raw = lsGet(TOMB_KEY);
 if (!raw) return out;
 var parsed = JSON.parse(raw);
 if (!parsed || typeof parsed !== 'object') return out;
-var cutoff = Date.now() - TOMB_DAYS * 86400000;
 Object.keys(parsed).forEach(function(k){
 var ts = Number(parsed[k]);
-if (isFinite(ts) && ts >= cutoff) out[k] = ts;
+if (isFinite(ts) && ts > 0) out[k] = ts;
 });
 } catch(e){}
 return out;
 }
 function saveTombstones(map){
-var entries = Object.keys(map || {}).map(function(k){ return [k, Number(map[k]) || 0]; })
-.filter(function(p){ return p[1] > 0; })
-.sort(function(a, b){ return b[1] - a[1]; })
-.slice(0, TOMB_MAX);
-var trimmed = {};
-entries.forEach(function(p){ trimmed[p[0]] = p[1]; });
-lsSet(TOMB_KEY, JSON.stringify(trimmed));
-return trimmed;
+lsSet(TOMB_KEY, JSON.stringify(map));
+return map;
 }
 function recordTombstone(kind, id){
 if (!kind || !id) return;
@@ -10214,6 +10261,8 @@ var cleanPath = String(path || '').split('?')[0];
 if (method === 'DELETE'){
 var mt = /^\/api\/transactions\/([^/]+)$/.exec(cleanPath);
 if (mt){ recordTombstone('tx', decodeURIComponent(mt[1])); return; }
+var rule = /^\/api\/fixed\/([^/]+)$/.exec(cleanPath);
+if (rule){ recordTombstone('fixed', decodeURIComponent(rule[1])); return; }
 var ma = /^\/api\/accounts\/([^/]+)$/.exec(cleanPath);
 if (ma){ recordTombstone('account', decodeURIComponent(ma[1])); return; }
 } else if (method === 'POST' && cleanPath === '/api/clear'){
@@ -10302,7 +10351,7 @@ type: normAccType(a.type),
 initial_balance: round2(a.initial_balance),
 initial_date: padIso(a.initial_date || (typeof today === 'function' ? today() : '')),
 note: String(a.note || '').trim(),
-parent_account_id: '',
+parent_account_id: String(a.parentAccountId || a.parent_account_id || '').trim(),
 archived: !!a.archived
 };
 }
@@ -10527,7 +10576,7 @@ compareList('account', lAccs, rAccs,
 function(a){ return a.id; },
 function(a){ return '账户 · ' + (a.name || a.id); },
 fmtAccountSummary,
-{name:'名称', type:'类型', initial_balance:'建账余额', initial_date:'建账日期', note:'备注', archived:'归档状态'},
+{name:'名称', type:'类型', parent_account_id:'所属账户', initial_balance:'建账余额', initial_date:'建账日期', note:'备注', archived:'归档状态'},
 'account', 'addAccounts', 'localOnlyAccounts');
 compareList('tx', lTxs, rTxs,
 function(t){ return t.id; },
@@ -10541,7 +10590,25 @@ function(v){ return '定投 · ' + (v.note || v.ruleId) + ' (' + v.effectiveFrom
 function(v){ return fmtDcaSummary(v, accMap); },
 {amount:'金额', fromId:'扣款账户', toId:'转入账户', weekdaysOnly:'工作日', monthlyDay:'每月日', cycle:'周期', note:'备注', enabled:'状态'},
 null, 'addRules', 'localOnlyRules');
-compareList('fixed', lFix, rFix,
+var deletedFixed = new Set();
+function compareDeletedRules(rows, tombs, ownRows, localDeleted){
+if (!useTombs) return;
+var ownIds = new Set(ownRows.map(function(v){ return v.ruleId; }));
+rows.forEach(function(v){
+var uid = 'fixed:' + v.ruleId;
+if (!tombs[uid] || ownIds.has(v.ruleId) || deletedFixed.has(v.ruleId)) return;
+deletedFixed.add(v.ruleId);
+summary.deleteChoices++;
+conflicts.push({uid:uid, kind:'fixed', key:v.ruleId, mode:localDeleted ? 'local-deleted' : 'remote-deleted',
+defaultChoice:localDeleted ? 'local' : 'remote', title:'固定支出 · ' + (v.note || v.category),
+diffFields:['整条规则及其历史版本'], localSummary:localDeleted ? '本机已删除' : '本机保留规则',
+remoteSummary:localDeleted ? '云端保留规则' : '云端已删除'});
+});
+}
+compareDeletedRules(rFix, localTombs, lFix, true);
+compareDeletedRules(lFix, remoteTombs, rFix, false);
+function keptRule(v){ return !deletedFixed.has(v.ruleId); }
+compareList('fixed', lFix.filter(keptRule), rFix.filter(keptRule),
 function(v){ return v.ruleId + '|' + v.effectiveFrom; },
 function(v){ return '固定支出 · ' + (v.note || v.category) + ' (' + v.effectiveFrom + ')'; },
 function(v){ return fmtFixedSummary(v, accMap); },
@@ -10636,7 +10703,11 @@ var mergedAccounts = mergeByKey('account',
 (remoteData.accounts || []).map(normAccount).filter(function(x){ return x.id; }),
 function(a){ return a.id; });
 var validAccIds = {};
-mergedAccounts.forEach(function(a){ validAccIds[a.id] = 1; });
+mergedAccounts.forEach(function(a){ validAccIds[a.id] = a.type; });
+mergedAccounts.forEach(function(a){
+var parentType = validAccIds[a.parent_account_id];
+if (a.type !== 'bankwealth' || (parentType !== 'deposit' && parentType !== 'bank')) a.parent_account_id = '';
+});
 var mergedTxs = mergeByKey('tx',
 (localData.transactions || []).map(normTx).filter(function(x){ return x.id; }),
 (remoteData.transactions || []).map(normTx).filter(function(x){ return x.id; }),
@@ -10654,14 +10725,19 @@ var mergedDca = mergeByKey('dca',
 (remoteData.dca || []).map(normDca).filter(function(x){ return x.effectiveFrom; }),
 function(v){ return v.ruleId + '|' + v.effectiveFrom; })
 .filter(function(v){ return !!(validAccIds[v.fromId] && validAccIds[v.toId] && v.fromId !== v.toId); });
+var removedFixed = new Set(diff.conflicts.filter(function(c){
+return c.kind === 'fixed' && c.mode !== 'both-changed' && choiceOf(c.uid, c.defaultChoice) === c.defaultChoice;
+}).map(function(c){ return c.key; }));
 var mergedFixed = mergeByKey('fixed',
 (localData.fixed || []).map(normFixed).filter(function(x){ return x.effectiveFrom; }),
 (remoteData.fixed || []).map(normFixed).filter(function(x){ return x.effectiveFrom; }),
 function(v){ return v.ruleId + '|' + v.effectiveFrom; })
-.filter(function(v){ return !!validAccIds[v.accountId]; });
+.filter(function(v){
+return !removedFixed.has(v.ruleId) && !!validAccIds[v.accountId];
+});
 var skipMap = {}, mergedSkips = [];
 (localData.skips || []).concat(remoteData.skips || []).map(normSkip).forEach(function(s){
-if (!s.date) return;
+if (!s.date || removedFixed.has(s.ruleId)) return;
 var k = s.ruleId + '|' + s.date;
 if (!skipMap[k]){ skipMap[k] = 1; mergedSkips.push(s); }
 });
@@ -11383,6 +11459,11 @@ localTombstones: localTombs,
 remoteTombstones: remoteTombs
 });
 if (diff.isIdentical){
+var combined = saveTombstones(mergeTombstones(localTombs, remoteTombs));
+if (canonicalStr(combined) !== canonicalStr(remoteTombs)){
+var updated = await encryptPayload(buildCloudEnvelopeObject(localData, combined), pass);
+pulled.sha = (await adapter.push(updated, pulled.sha)).sha;
+}
 finishSyncMeta(cfg, {sha: pulled.sha, gistId: pulled.gistId});
 alert.success('云端与本机账本完全一致，无需同步。');
 return;

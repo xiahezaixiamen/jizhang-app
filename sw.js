@@ -1,7 +1,7 @@
 /* 离线缓存：让「添加到主屏幕」之后断网也能打开。
    数据本身在 IndexedDB，与本缓存无关；这里只缓存界面外壳。
    改动界面后把 CACHE 版本号 +1，手机下次联网打开时会自动换新。 */
-const CACHE = 'jizhang-v181';
+const CACHE = 'jizhang-v182';
 /* 版本号同时用于给 localdb.js 加查询串：HTML 里的引用一变，
    旧 Service Worker 的缓存必然 miss，从而强制回源拿新代码。
    必须与 build_mobile.py::sw_ver() 提取的纯数字一致（?v=29），
@@ -62,63 +62,58 @@ function fetchFresh(url){
 }
 /* 把新外壳写进版本缓存，并确认拿到的确实是这一版：
    CDN 有时仍返回上一版，这时换成带时间戳的地址再要一次。 */
-function cacheShell(){
-  function put(html){
-    return caches.open(CACHE).then(function (c) {
-      return c.put(NAV_KEY, new Response(html, {
-        headers:{'Content-Type':'text/html; charset=utf-8'}
-      }));
-    }).then(function () { return html; });
+async function fetchShell(){
+  for (var suffix of ['', '?shell=' + Date.now()]){
+    var res = await fetchFresh(abs('./') + suffix);
+    if (!res.ok) continue;
+    var html = await res.text();
+    var version = /app-version"\s+content="(\d+)"/.exec(html);
+    var db = /src="localdb\.js\?v=(\d+)" data-sha256="([a-f0-9]{64})"/.exec(html);
+    if (version && version[1] === VER && db && db[1] === VER && appScriptOf(html)){
+      return {html:html, dbHash:db[2], app:appScriptOf(html)};
+    }
   }
-  return fetchFresh(abs('./')).then(function (res) {
-    return res.text();
-  }).then(function (html) {
-    var m = /app-version"\s+content="(\d+)"/.exec(html || '');
-    if (m && m[1] === VER) return put(html);
-    return fetchFresh(abs('./') + '?shell=' + Date.now()).then(function (res2) {
-      return res2.text();
-    }).then(put);
-  });
+  throw Error('新版首页尚未就绪');
 }
 
-self.addEventListener('install', function (e) {
-  e.waitUntil(
-    Promise.all([
-      cacheShell().catch(function () { return ''; }),
-      caches.open(CACHE).then(function (c) {
-        /* 数据层带着 ?v=版本号，URL 变了就不会命中旧缓存 */
-        return c.add(abs('./localdb.js?v=' + VER)).catch(function () { return null; });
-      })
-    ]).then(function (results) {
-      var html = results[0] || '';
-      /* 顺着新外壳把它引用的 app.<hash>.js 一起取下来，HTML 与脚本同时就位，
-         不会出现「页面已经是新版、脚本还在下载」的空窗。 */
-      var list = STATIC_ASSETS.slice();
-      var app = appScriptOf(html);
-      if (app) list.push('./' + app);
-      return caches.open(STATIC).then(function (c) {
-        /* 已经有的就不重复下载：图表库 200KB 只在下一次内容变化时才会重取；
-           旧版本缓存里有的（升级场景）直接搬过来，不再走网络。 */
-        return Promise.all(list.map(function (p) {
-          var url = abs(p);
-          var name = p.replace(/^\.\//, '');
-          if (FRESH_ASSETS.indexOf(name) >= 0) {
-            return fetchFresh(url).then(function (r) { return c.put(url, r); })
-              .catch(function () { return null; });
-          }
-          return c.match(url).then(function (hit) {
-            if (hit) return null;
-            return pickFromOld(url).then(function (old) {
-              if (old) return c.put(url, old);
-              return fetchFresh(url).then(function (r) { return c.put(url, r); })
-                .catch(function () { return null; });
-            });
-          });
-        }));
-      });
-    }).then(function () { return self.skipWaiting(); })
-  );
-});
+async function checkedScript(response, hash){
+  if (!response || !response.ok) return false;
+  // Git 检出的 CRLF 与部署的 LF 对应同一份源码。
+  var content = (await response.clone().text()).replace(/\r\n/g, '\n');
+  var digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(content));
+  var hex = Array.from(new Uint8Array(digest), function(b){ return b.toString(16).padStart(2, '0'); }).join('');
+  return hex.startsWith(hash);
+}
+
+async function installVersion(){
+  var shell = await fetchShell();
+  var appUrl = abs('./' + shell.app), dbUrl = abs('./localdb.js?v=' + VER);
+  var [cache, shared] = await Promise.all([caches.open(CACHE), caches.open(STATIC)]);
+  var [dbRes, appRes] = await Promise.all([fetchFresh(dbUrl), shared.match(appUrl)]);
+  var appHash = shell.app.split('.')[1];
+  if (!await checkedScript(dbRes, shell.dbHash)) throw Error('新版数据层未下载完整');
+  if (!await checkedScript(appRes, appHash)){
+    appRes = await fetchFresh(appUrl);
+    if (!await checkedScript(appRes, appHash)) throw Error('新版主脚本未下载完整');
+    await shared.put(appUrl, appRes);
+  }
+  await cache.put(dbUrl, dbRes);
+  await Promise.all(STATIC_ASSETS.map(async function(p){
+    var url = abs(p), fresh = FRESH_ASSETS.includes(p.slice(2));
+    try {
+      var hit = await shared.match(url);
+      if (!fresh && hit && hit.ok) return;
+      var old = !fresh && await pickFromOld(url);
+      var res = old && old.ok ? old : await fetchFresh(url);
+      if (res.ok) await shared.put(url, res);
+      else if (!hit || !hit.ok) await shared.delete(url);
+    } catch(e){ /* 非核心资源联网后可以重取 */ }
+  }));
+  await cache.put(NAV_KEY, new Response(shell.html, {headers:{'Content-Type':'text/html; charset=utf-8'}}));
+  await self.skipWaiting();
+}
+
+self.addEventListener('install', function(e){ e.waitUntil(installVersion()); });
 
 self.addEventListener('activate', function (e) {
   e.waitUntil(
@@ -170,7 +165,7 @@ self.addEventListener('fetch', function (e) {
        「HTML 是新的、它引用的 app.js 还没下载」的半更新，首屏会一直等脚本。
        换版完全交给 SW 生命周期：新版本 install 时外壳与 app.js 一起就位。 */
     e.respondWith(
-      caches.match(NAV_KEY).then(function (hit) {
+      caches.match(NAV_KEY, {cacheName:CACHE}).then(function (hit) {
         return hit || fetch(req);
       })
     );
@@ -192,7 +187,7 @@ self.addEventListener('fetch', function (e) {
      跨版本缓存，下一次换代不用重下。 */
   e.respondWith(
     caches.match(req).then(function (hit) {
-      if (hit) return hit;
+      if (hit && hit.ok) return hit;
       return fetch(req).then(function (res) {
         if (res && res.status === 200 && res.type === 'basic') {
           var copy = res.clone();
