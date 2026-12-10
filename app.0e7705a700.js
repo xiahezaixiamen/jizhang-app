@@ -1105,7 +1105,7 @@ if (g) g.innerHTML = '';
 }
 if (privacyOn){
 if (activeTab !== 'overview') renderSurplusGoal(0, ovGetCycleMode() === 'payday');
-if (document.querySelector('#modal-body #ov-goal-amount') || document.querySelector('#modal-body #sentence-input') || document.querySelector('#modal-body #qk-amt')){
+if (document.querySelector('#modal-body #ov-goal-amount') || document.querySelector('#modal-body #sentence-input')){
 if (document.getElementById('modal-mask').classList.contains('show')) closeModal();
 document.getElementById('modal-body').textContent = '';
 }
@@ -4242,6 +4242,11 @@ return c.size;
 CHANGELOG 第一条的 v 必须等于当前版本（release.py 会校验），
 所以「版本号」和「这次改了什么」永远不会对不上；只写用户看得懂的改动。 */
 var CHANGELOG = [
+{v:'191', date:'2026-12-10', items:[
+'剪贴板记账默认使用「分期」账户，仍可在保存前换账户；没有可用的同名账户时沿用快速记账默认账户',
+'快速记一笔里直接显示输入金额和算式结果，方便保存前核对',
+'密钥和同步密码输入框使用星号遮挡'
+]},
 {v:'190', date:'2026-12-10', items:[
 '点＋记一笔可从剪贴板预填支付宝账单的金额、分类、备注、日期和付款账户，核对后再保存',
 '账单分类不明确时，可在 AI 设置开启 DeepSeek 分类建议'
@@ -7090,9 +7095,9 @@ var m = noteIndex()[String(noteEl.value || '').trim()];
 if (!m) return;
 var cat = noteTopCat(m);
 if (cat && EX_CATS.indexOf(cat) >= 0) setSelectIf(document.getElementById(catId), cat);
-setSelectIf(document.getElementById(acctId), m.accountId);
+if (acctId) setSelectIf(document.getElementById(acctId), m.accountId);
 var am = document.getElementById(amtId);
-if (am && !String(am.value).trim() && m.amount && !privacyOn){
+if (am && !String(am.value).trim() && m.amount && (!privacyOn || amtId === 'qk-amt')){
 am.value = m.amount;
 if (am.select) am.select();
 }
@@ -7398,7 +7403,7 @@ return '<button type="button" class="qk-op" data-op="' + op + '">' + op + '</but
 }).join('') + '</div></div>' +
 '<div class="qk-money"><span aria-hidden="true">¥</span>' +
 '<input type="text" id="qk-amt" inputmode="decimal" enterkeyhint="done" autocomplete="off" placeholder="0.00" value="' +
-(p.amount && !privacyOn ? esc(String(p.amount)) : '') + '"></div></div>' +
+(p.amount ? esc(String(p.amount)) : '') + '"></div></div>' +
 (p.clipboard ? '<p id="qk-receipt-status" class="muted small" role="status" hidden></p>' : '') +
 '<div class="field"><span class="field-lab" id="qk-cat-label">分类</span>' +
 '<input type="hidden" id="qk-cat" value="' + esc(cat) + '">' +
@@ -7438,7 +7443,7 @@ var amtEl = document.getElementById('qk-amt');
 var save = document.getElementById('modal-ok');
 function syncPreview(){
 var s = amtEl.value.trim(), v = calcExpr(s);
-var formatted = v > 0 && !privacyOn ? '¥' + v.toFixed(2) : '';
+var formatted = v > 0 ? '¥' + v.toFixed(2) : '';
 save.textContent = formatted ? '记下 ' + formatted : '记下';
 document.getElementById('qk-amt-prev').textContent = formatted && /[+\-−*×xX/÷]/.test(s) ? '= ' + formatted : '';
 }
@@ -7482,9 +7487,10 @@ if (document.activeElement === amtEl && e.target.closest('button')) e.preventDef
 });
 });
 var noteEl = document.getElementById('qk-note');
+var receiptApplied = false;
 if (noteEl && noteEl.addEventListener){
 noteEl.addEventListener('change', function(){
-applyNoteHint('qk-note', 'qk-cat', 'qk-amt', 'qk-acct');
+applyNoteHint('qk-note', 'qk-cat', 'qk-amt', receiptApplied ? null : 'qk-acct');
 syncPreview();
 syncDetails();
 });
@@ -7495,7 +7501,11 @@ var quickDate = document.getElementById('qk-date');
 quickDate.dataset.autoDate = quickDate.value;
 quickDate.addEventListener('input', function(){ delete quickDate.dataset.autoDate; });
 quickDate.addEventListener('change', syncDetails);
-if (p.clipboard) prefillQuickReceipt(accs, amtEl, function(){ syncPreview(); syncDetails(); });
+if (p.clipboard) prefillQuickReceipt(accs, amtEl, function(){
+receiptApplied = true;
+syncPreview();
+syncDetails();
+});
 }
 var BUDGET_KEY = 'jz_budgets';
 function sanitizeBudgets(o){
@@ -12020,7 +12030,7 @@ return value.split(labels,1)[0].replace(/\s*[>›〉]\s*$/, '').trim();
 return '';
 }
 var merchant = field('收款方全称') || field('商家名称');
-var payment = field('付款方式');
+var hasPaymentMethod = !!field('付款方式');
 var product = field('商品说明') || field('商品描述');
 var billCategory = field('账单分类');
 if (/退款|转账|提现|充值|还款/.test(billCategory) ||
@@ -12034,7 +12044,7 @@ if (!receiptAmount(s)) return false;
 var preceding = lines[start+i-1] || '';
 if (/^(?:优惠金额|优惠券|优惠|红包抵扣|立减|奖励|积分|原价|原金额|商品金额)\s*[:：]?$/.test(preceding)) return false;
 if (/^(?:¥\s*)?-/.test(s)) return true;
-return Math.abs(start+i-status) === 1 && (lines[status] !== '交易成功' || (payment && merchant));
+return Math.abs(start+i-status) === 1 && (lines[status] !== '交易成功' || (hasPaymentMethod && merchant));
 });
 var amount = candidates.length === 1 ? receiptAmount(candidates[0]) : '';
 var paidAmount = receiptAmount(field('实付金额'));
@@ -12051,14 +12061,8 @@ var category = sentenceCategory(billCategory);
 if (category === '其他' && /日用百货|服饰装扮|数码电器/.test(billCategory)) category = '购物';
 if (category === '其他') category = sentenceCategory(product + ' ' + merchant);
 if (category === '其他' && /餐厅|餐馆|快餐|小吃|大餐|套餐饭/.test(product + ' ' + merchant)) category = '餐饮';
-return {amount:amount, date:date, payment:payment, merchant:merchant.slice(0,60),
+return {amount:amount, date:date, merchant:merchant.slice(0,60),
 product:product.slice(0,60), note:(product || merchant).slice(0,60), category:category};
-}
-function receiptAccountId(payment, accounts){
-var clean = function(s){ return s.normalize('NFKC').replace(/\s/g, ''); };
-var name = clean(payment);
-var matches = accounts.filter(function(a){ return name && clean(a.name) === name; });
-return matches.length === 1 ? matches[0].id : '';
 }
 async function prefillQuickReceipt(accounts, amount, refresh){
 var note = document.getElementById('qk-note'), account = document.getElementById('qk-acct');
@@ -12078,28 +12082,26 @@ var applied = false;
 async function apply(draft){
 if (!draft || edited || applied || amount.value) return;
 applied = true;
-if (privacyOn && draft.amount) amount.type = 'password';
 amount.value = draft.amount;
 setSelectIf(category, draft.category || '其他');
+var installmentAccounts = accounts.filter(function(a){ return a.name.trim() === '分期'; });
+if (installmentAccounts.length === 1) account.value = installmentAccounts[0].id;
 if (draft.date !== undefined){
 date.value = draft.date;
 delete date.dataset.autoDate;
 note.value = draft.note;
-var id = receiptAccountId(draft.payment, accounts);
-if (!id) account.add(new Option('请选择付款账户', ''), 0);
-account.value = id;
-if (!id || !draft.date) account.closest('details').open = true;
+if (!draft.date) date.closest('details').open = true;
 }
 refresh();
 status.hidden = false;
-status.textContent = !draft.amount ? '请核对并填写实付金额。' :
-privacyOn ? '已填入剪贴板金额，当前金额已隐藏。' : '已从剪贴板填入，请核对后记下。';
+status.textContent = draft.amount ? '已从剪贴板填入，请核对后记下。' : '请核对并填写实付金额。';
 if (!draft.amount || draft.category !== '其他' || !(draft.merchant || draft.product) ||
 !deepseekBill.receiptAiEnabled()) return;
 status.textContent = '已填入账单，正在识别分类…';
 try {
 var suggested = await deepseekBill.classifyReceipt(draft.merchant, draft.product, controller);
-if (edited || privacyOn || !deepseekBill.receiptAiEnabled()) return;
+if (edited) return;
+if (!deepseekBill.receiptAiEnabled()) suggested = '';
 if (suggested) setSelectIf(category, suggested);
 status.textContent = suggested && suggested !== '其他' ? 'AI 已推荐分类，请核对后记下。' : '请核对分类后记下。';
 } catch(e){
