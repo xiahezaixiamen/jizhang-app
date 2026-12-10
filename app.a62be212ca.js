@@ -1105,7 +1105,7 @@ if (g) g.innerHTML = '';
 }
 if (privacyOn){
 if (activeTab !== 'overview') renderSurplusGoal(0, ovGetCycleMode() === 'payday');
-if (document.querySelector('#modal-body #ov-goal-amount') || document.querySelector('#modal-body #sentence-input')){
+if (document.querySelector('#modal-body #ov-goal-amount') || document.querySelector('#modal-body #sentence-input') || document.querySelector('#modal-body #qk-amt')){
 if (document.getElementById('modal-mask').classList.contains('show')) closeModal();
 document.getElementById('modal-body').textContent = '';
 }
@@ -1250,6 +1250,7 @@ setTimeout(closeSplashNow, wait);
 }
 /* ================= 表单弹窗 ================= */
 var modalOK = null, modalDel = null, modalReturn = null, modalFocus = null;
+var modalCleanup = null;
 function syncModalViewport(){
 var mask = document.getElementById('modal-mask');
 if (!mask || !mask.style || !mask.style.setProperty) return;
@@ -1290,6 +1291,7 @@ try { t.scrollIntoView({block:'nearest', behavior:'smooth'}); } catch(err){}
 }
 })();
 function openModal(title, bodyHTML, onOK, okLabel, hideCancel, okClass){
+if (modalCleanup){ modalCleanup(); modalCleanup = null; }
 var mask = document.getElementById('modal-mask');
 /* 只在最外层记录来源焦点：从整月明细点进编辑时不会再覆盖它，
 最终关闭时才能回到当初点开的那个按钮。 */
@@ -1343,6 +1345,7 @@ delBtn.textContent = label || '删除';
 delBtn.style.display = onDel ? '' : 'none';
 }
 function closeModal(){
+if (modalCleanup){ modalCleanup(); modalCleanup = null; }
 var mask = document.getElementById('modal-mask');
 var dlgReset = mask.querySelector ? mask.querySelector('.modal') : null;
 if (dlgReset && dlgReset.style){
@@ -1354,7 +1357,7 @@ mask.style.opacity = '';
 mask.style.transition = '';
 }
 mask.classList.remove('show');
-if (document.querySelector('#modal-body #sentence-input')) document.getElementById('modal-body').textContent = '';
+if (document.querySelector('#modal-body #sentence-input') || document.querySelector('#modal-body #qk-amt')) document.getElementById('modal-body').textContent = '';
 syncModalViewport();
 document.documentElement.classList.remove('modal-open');
 delete mask.spendCategory;
@@ -4239,6 +4242,10 @@ return c.size;
 CHANGELOG 第一条的 v 必须等于当前版本（release.py 会校验），
 所以「版本号」和「这次改了什么」永远不会对不上；只写用户看得懂的改动。 */
 var CHANGELOG = [
+{v:'190', date:'2026-12-10', items:[
+'点＋记一笔可从剪贴板预填支付宝账单的金额、分类、备注、日期和付款账户，核对后再保存',
+'账单分类不明确时，可在 AI 设置开启 DeepSeek 分类建议'
+]},
 {v:'189', date:'2026-12-10', items:[
 '还款减少欠款、借款增加欠款；历史转账、余额预览和净资产曲线统一按这个口径计算',
 '合并期间有新记录会重新展示预览，转账草稿保留已选账户',
@@ -7392,6 +7399,7 @@ return '<button type="button" class="qk-op" data-op="' + op + '">' + op + '</but
 '<div class="qk-money"><span aria-hidden="true">¥</span>' +
 '<input type="text" id="qk-amt" inputmode="decimal" enterkeyhint="done" autocomplete="off" placeholder="0.00" value="' +
 (p.amount && !privacyOn ? esc(String(p.amount)) : '') + '"></div></div>' +
+(p.clipboard ? '<p id="qk-receipt-status" class="muted small" role="status" hidden></p>' : '') +
 '<div class="field"><span class="field-lab" id="qk-cat-label">分类</span>' +
 '<input type="hidden" id="qk-cat" value="' + esc(cat) + '">' +
 '<div id="qk-cat-grid" role="group" aria-labelledby="qk-cat-label">' + cats.map(function(c){
@@ -7416,6 +7424,8 @@ openModal('快速记一笔', body, async function(){
 var raw = String(document.getElementById('qk-amt').value).trim();
 var amt = calcExpr(raw);
 if (raw === '' || !(amt > 0)){ alert('请填写有效金额或算式'); return false; }
+if (!quickDate.value){ alert('请选择记账日期'); return false; }
+if (modalCleanup) modalCleanup();
 return await quickRecord({
 amount: amt, category: document.getElementById('qk-cat').value,
 accountId: document.getElementById('qk-acct').value,
@@ -7485,6 +7495,7 @@ var quickDate = document.getElementById('qk-date');
 quickDate.dataset.autoDate = quickDate.value;
 quickDate.addEventListener('input', function(){ delete quickDate.dataset.autoDate; });
 quickDate.addEventListener('change', syncDetails);
+if (p.clipboard) prefillQuickReceipt(accs, amtEl, function(){ syncPreview(); syncDetails(); });
 }
 var BUDGET_KEY = 'jz_budgets';
 function sanitizeBudgets(o){
@@ -8053,7 +8064,7 @@ fab.style.display = activeTab === 'overview' || db.accounts.some(canQuickRecord)
 function afterRenderAll(){
 try { refreshNoteList(); updateFab(); } catch(e){}
 }
-ACTIONS['quick-add'] = function(){ openQuickModal(); };
+ACTIONS['quick-add'] = function(){ openQuickModal({clipboard:true}); };
 ACTIONS['quick-manage'] = function(){ openQuickManageModal(); };
 ACTIONS['quick-item-add'] = function(){ openQuickItemModal(); };
 ACTIONS['quick-item-edit'] = function(id){ openQuickItemModal(id); };
@@ -8920,6 +8931,9 @@ var forecasts = createAiCache('jz_ai_cf_forecasts');
 var keyInput = document.getElementById('ai-key');
 var visibilityButton = document.getElementById('ai-key-visibility');
 var rememberBox = document.getElementById('ai-remember');
+var receiptBox = document.getElementById('ai-receipt');
+receiptBox.checked = lsGet('jz_receipt_ai') === '1';
+receiptBox.addEventListener('change', function(){ lsSet('jz_receipt_ai', receiptBox.checked ? '1' : null); });
 var keyStatus = document.getElementById('ai-key-status');
 var testButton = document.getElementById('ai-test');
 var runButton = document.getElementById('bill-ai-run');
@@ -9423,6 +9437,20 @@ var text = message && typeof message.content === 'string' ? message.content.trim
 if (!text) throw new Error('没有收到分析结果，请重试。');
 return text;
 }
+function receiptAiEnabled(){ return !privacyOn && !!key && lsGet('jz_receipt_ai') === '1'; }
+async function classifyReceipt(merchant, product, controller){
+if (!receiptAiEnabled()) return '';
+var scrub = function(value){ return value.replace(/\d[\d\s-]{5,}\d/g, '…').slice(0,60); };
+var data = await request('/chat/completions', key, controller, {
+model:model, stream:false, thinking:{type:'disabled'}, max_tokens:32,
+messages:[{role:'system', content:'根据商户及商品名称选择一个支出分类，只输出分类名。可选：' +
+EX_CATS.join('、') + '。信息不足时选其他。'},
+{role:'user', content:JSON.stringify({商户:scrub(merchant), 商品:scrub(product)})}]
+});
+var choice = data.choices && data.choices[0], content = choice && choice.message && choice.message.content;
+var category = typeof content === 'string' ? content.trim() : '';
+return EX_CATS.includes(category) ? category : '';
+}
 async function normalizeSentence(text, controller){
 var prompt = '把口语记账整理成一句或多句标准支出短句，用中文逗号分隔。每笔格式「时间 事项 金额 付款方式」，只输出整理后的短句，不要解释。若有AA或均摊请算出本人应付金额；若有满减或优惠请按实付金额写。';
 var ctrl = controller || (typeof AbortController !== 'undefined' ? new AbortController() : {signal: undefined});
@@ -9479,6 +9507,7 @@ return {text: out, cached: false};
 return {renderButton:renderButton, invalidateIfChanged:invalidateIfChanged,
 hasKey:function(){ return !!key; }, expenseFilter:expenseFilter,
 analyzeExpenses:analyzeExpenses, normalizeSentence:normalizeSentence,
+receiptAiEnabled:receiptAiEnabled, classifyReceipt:classifyReceipt,
 forecastCashflow:forecastCashflow, getCachedForecast:getCachedForecast,
 clearCache:function(){ resetBill(); return clearAiHistory(); }};
 })();
@@ -11946,3 +11975,152 @@ pushOnly: pushOnly,
 pullOnly: pullOnly
 };
 })();
+;
+function receiptAmount(text){
+var match = /^(?:人民币\s*)?(?:-\s*¥?|¥\s*-?)?\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)\s*元?$/.exec(text);
+if (!match) return '';
+var amount = match[1].replace(/,/g, '');
+return +amount > 0 && +amount <= 1e12 ? amount : '';
+}
+function readReceiptDraft(raw){
+if (typeof raw !== 'string' || raw.length > 12000) return null;
+var text = raw.normalize('NFKC').replace(/[−–—]/g, '-').trim();
+var onlyAmount = receiptAmount(text);
+if (onlyAmount) return {amount:onlyAmount};
+var success = /^(交易|支付|付款)成功$/;
+var lines = text.replace(/^([ \t+¥\d.,-]+元?)[ \t]*(交易成功|支付成功|付款成功)[ \t]*$/gm, '$1\n$2')
+.replace(/^(交易成功|支付成功|付款成功)[ \t]*([-+¥\d])/gm, '$1\n$2')
+.split(/\r?\n/).map(function(s){ return s.trim(); }).filter(Boolean);
+if (!lines.some(function(s){ return s.includes('账单详情'); })) return null;
+var status = lines.findIndex(function(s){ return success.test(s); });
+if (status < 0 || lines.slice(status+1).some(function(s){ return success.test(s); }) ||
+!/支付时间|付款时间|付款方式/.test(text)) return null;
+var labels = /支付时间|付款时间|付款方式|商品说明|商品描述|收款方全称|商家名称|账单分类|实付金额|支付奖励|收单机构|清算机构|商家订单号|交易单号|交易号|订单号|推荐服务|账单管理|更多/;
+var footer = lines.findIndex(function(s){ return /^(推荐服务|账单管理)/.test(s); });
+function bareLabel(s){ return !!s && labels.test(s) && !s.replace(labels,'').replace(/[\s:]/g,''); }
+function field(label){
+var limit = label === '账单分类' || footer < 0 ? lines.length : footer;
+for (var i = 0; i < limit; i++){
+if (!lines[i].startsWith(label)) continue;
+var value = lines[i].slice(label.length).replace(/^[\s:]+/, '');
+if (!value){
+var first = i, last = i;
+while (bareLabel(lines[first-1])) first--;
+while (bareLabel(lines[last+1])) last++;
+if (last > first){
+var end = last + 1;
+while (end < limit && !labels.test(lines[end])) end++;
+if (!/^(支付|付款)时间/.test(lines[first]) || !/^\d{4}[-/.年]/.test(lines[last+1]) ||
+end-last-1 !== last-first+1) return '';
+}
+value = lines[last+1+i-first] || '';
+}
+return value.split(labels,1)[0].replace(/\s*[>›〉]\s*$/, '').trim();
+}
+return '';
+}
+var merchant = field('收款方全称') || field('商家名称');
+var payment = field('付款方式');
+var product = field('商品说明') || field('商品描述');
+var billCategory = field('账单分类');
+if (/退款|转账|提现|充值|还款/.test(billCategory) ||
+lines.some(function(s){ return /^(退款成功|已退款|已全额退款|收款成功|转账成功|转账给|转账到|转账$)/.test(s); })) return null;
+var start = Math.max(0,status-2), header = lines.slice(start, status+3);
+var boundary = header.findIndex(function(s,i){ return start+i > status && labels.test(s); });
+if (boundary >= 0) header = header.slice(0,boundary);
+if (header.some(function(s){ return /^(?:¥\s*)?\+/.test(s); })) return null;
+var candidates = header.filter(function(s, i){
+if (!receiptAmount(s)) return false;
+var preceding = lines[start+i-1] || '';
+if (/^(?:优惠金额|优惠券|优惠|红包抵扣|立减|奖励|积分|原价|原金额|商品金额)\s*[:：]?$/.test(preceding)) return false;
+if (/^(?:¥\s*)?-/.test(s)) return true;
+return Math.abs(start+i-status) === 1 && (lines[status] !== '交易成功' || (payment && merchant));
+});
+var amount = candidates.length === 1 ? receiptAmount(candidates[0]) : '';
+var paidAmount = receiptAmount(field('实付金额'));
+if (paidAmount) amount = !amount || +amount === +paidAmount ? paidAmount : '';
+if (!merchant && candidates.length === 1){
+var title = lines[lines.indexOf(candidates[0],start)-1] || '';
+if (/[\u4e00-\u9fff]/.test(title) && !/账单详情|全部账单/.test(title) && !labels.test(title) && !success.test(title)) merchant = title;
+}
+var paid = field('支付时间') || field('付款时间');
+var when = paid.match(/^(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})(?:日|\s|$)/);
+var date = when ? when[1] + '-' + when[2].padStart(2, '0') + '-' + when[3].padStart(2, '0') : '';
+if (date && shiftDate(date, 0) !== date) date = '';
+var category = sentenceCategory(billCategory);
+if (category === '其他' && /日用百货|服饰装扮|数码电器/.test(billCategory)) category = '购物';
+if (category === '其他') category = sentenceCategory(product + ' ' + merchant);
+if (category === '其他' && /餐厅|餐馆|快餐|小吃|大餐|套餐饭/.test(product + ' ' + merchant)) category = '餐饮';
+return {amount:amount, date:date, payment:payment, merchant:merchant.slice(0,60),
+product:product.slice(0,60), note:(product || merchant).slice(0,60), category:category};
+}
+function receiptAccountId(payment, accounts){
+var clean = function(s){ return s.normalize('NFKC').replace(/\s/g, ''); };
+var name = clean(payment);
+var matches = accounts.filter(function(a){ return name && clean(a.name) === name; });
+return matches.length === 1 ? matches[0].id : '';
+}
+async function prefillQuickReceipt(accounts, amount, refresh){
+var note = document.getElementById('qk-note'), account = document.getElementById('qk-acct');
+var date = document.getElementById('qk-date'), category = document.getElementById('qk-cat');
+var status = document.getElementById('qk-receipt-status');
+var edited = false, controller = new AbortController();
+function changed(){ edited = true; controller.abort(); status.hidden = true; }
+modalCleanup = changed;
+[amount, note, account, date, document.getElementById('qk-reimb')].forEach(function(field){
+field.addEventListener('input', changed);
+field.addEventListener('change', changed);
+});
+['qk-cat-grid','qk-ops','qk-tag-picker'].forEach(function(id){
+document.getElementById(id).addEventListener('click', function(e){ if (e.target.closest('button')) changed(); });
+});
+var applied = false;
+async function apply(draft){
+if (!draft || edited || applied || amount.value) return;
+applied = true;
+if (privacyOn && draft.amount) amount.type = 'password';
+amount.value = draft.amount;
+setSelectIf(category, draft.category || '其他');
+if (draft.date !== undefined){
+date.value = draft.date;
+delete date.dataset.autoDate;
+note.value = draft.note;
+var id = receiptAccountId(draft.payment, accounts);
+if (!id) account.add(new Option('请选择付款账户', ''), 0);
+account.value = id;
+if (!id || !draft.date) account.closest('details').open = true;
+}
+refresh();
+status.hidden = false;
+status.textContent = !draft.amount ? '请核对并填写实付金额。' :
+privacyOn ? '已填入剪贴板金额，当前金额已隐藏。' : '已从剪贴板填入，请核对后记下。';
+if (!draft.amount || draft.category !== '其他' || !(draft.merchant || draft.product) ||
+!deepseekBill.receiptAiEnabled()) return;
+status.textContent = '已填入账单，正在识别分类…';
+try {
+var suggested = await deepseekBill.classifyReceipt(draft.merchant, draft.product, controller);
+if (edited || privacyOn || !deepseekBill.receiptAiEnabled()) return;
+if (suggested) setSelectIf(category, suggested);
+status.textContent = suggested && suggested !== '其他' ? 'AI 已推荐分类，请核对后记下。' : '请核对分类后记下。';
+} catch(e){
+if (!edited) status.textContent = 'AI 未能识别分类，可手动选择。';
+}
+}
+amount.addEventListener('paste', function(event){
+if (edited || applied || amount.value || !event.clipboardData) return;
+var draft = readReceiptDraft(event.clipboardData.getData('text/plain'));
+if (!draft) return;
+event.preventDefault();
+apply(draft);
+});
+try {
+if (navigator.clipboard && navigator.clipboard.readText){
+await apply(readReceiptDraft(await navigator.clipboard.readText()));
+return;
+}
+} catch(e){} // 系统粘贴菜单仍可用。
+if (!edited && !applied){
+status.hidden = false;
+status.textContent = '要导入账单，可长按金额框并选择「粘贴」。';
+}
+}
