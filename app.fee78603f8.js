@@ -1,4 +1,13 @@
 'use strict';
+function canPostToAccount(account, type, originalId){
+if (!account) return false;
+if (originalId && account.id === originalId) return true;
+return !account.archived && (account.type !== 'liability' || type === 'transfer' || type === 'adjust');
+}
+function transferBalanceDelta(account, signedCash){
+return account && account.type === 'liability' ? -signedCash : signedCash;
+}
+;
 var TYPE_META = {
 deposit:   {label:'活期',                color:'#0071e3', kind:'cash',      role:'daily'},
 bank:      {label:'银行卡',              color:'#34c759', kind:'cash',      role:'daily'},
@@ -10,17 +19,16 @@ other:     {label:'其他资产',            color:'#5856d6', kind:'invest',    
 liability: {label:'负债',                color:'#a13ff6', kind:'liability', role:'debt'}
 };
 var ROLE_META = {
-daily:  {label:'日常可用',           short:'日常', inLedger:true,
+daily:  {label:'日常可用',           short:'日常',
 desc:'活期与银行卡分开核算，日常收支默认从这里扣'},
-wealth: {label:'银行理财', short:'理财', inLedger:true,
+wealth: {label:'银行理财', short:'理财',
 desc:'单独记账、单独汇总，不计入活期或银行卡的可用余额'},
-hold:   {label:'长期持有',           short:'长期', inLedger:true,
+hold:   {label:'长期持有',           short:'长期',
 desc:'不参与日常消费，只在转账或更新市值时变动'},
-debt:   {label:'负债',               short:'负债', inLedger:false, suffix:'（欠款）',
+debt:   {label:'负债',               short:'负债', suffix:'（欠款）',
 desc:'欠款，不计入可用资金'}
 };
 var ROLE_ORDER = Object.keys(ROLE_META);
-var NON_TRANSFER_ROLES = ROLE_ORDER.filter(function(r){ return ROLE_META[r].inLedger !== false; });
 var TABS = [
 {id:'overview', label:'资产', render:function(){ renderOverview(); }},
 {id:'ledger',   label:'记账', render:function(){ renderLedger(); }},
@@ -213,8 +221,8 @@ return s;
 function applyTx(bal, t){
 var a = t.amount;
 if (t.type === 'transfer'){
-if (t.accountId) bal[t.accountId] = (bal[t.accountId] || 0) - a;
-if (t.toAccountId) bal[t.toAccountId] = (bal[t.toAccountId] || 0) + a;
+if (t.accountId) bal[t.accountId] = (bal[t.accountId] || 0) + transferBalanceDelta(accountById(t.accountId), -a);
+if (t.toAccountId) bal[t.toAccountId] = (bal[t.toAccountId] || 0) + transferBalanceDelta(accountById(t.toAccountId), a);
 return;
 }
 if (!t.accountId) return;
@@ -2988,12 +2996,11 @@ var cur = sel.value;
 sel.innerHTML = cats.map(function(c){ return '<option value="' + c + '">' + c + '</option>'; }).join('');
 if (cats.indexOf(cur) >= 0) sel.value = cur;
 }
-/* 账户下拉：按角色分组显示。allow 指定本次允许出现的角色 */
-function acctOptionsHtml(allow){
+/* 新增和编辑共用账户资格；这里按角色分组显示。 */
+function acctOptionsHtml(type){
 var html = '';
 ROLE_ORDER.forEach(function(role){
-if (allow.indexOf(role) < 0) return;
-var list = accountsByRole(role);
+var list = accountsByRole(role).filter(function(a){ return canPostToAccount(a, type); });
 if (!list.length) return;
 html += '<optgroup label="' + ROLE_META[role].label + '">';
 list.forEach(function(a){
@@ -3007,24 +3014,17 @@ function fillAccountSelects(){
 var acctEl = document.getElementById('tx-acct');
 var toEl = document.getElementById('tx-to');
 var isTransfer = (txType === 'transfer');
-/* 支出/收入排除 inLedger:false 的角色；转账全部角色可用 */
-var allow = isTransfer ? ROLE_ORDER : NON_TRANSFER_ROLES;
 var prev = acctEl.value, prevTo = toEl.value;
-acctEl.innerHTML = acctOptionsHtml(allow) || '<option value="">（先添加账户）</option>';
-toEl.innerHTML = acctOptionsHtml(ROLE_ORDER) || '<option value="">（先添加账户）</option>';
+acctEl.innerHTML = acctOptionsHtml(txType) || '<option value="">（先添加账户）</option>';
+toEl.innerHTML = acctOptionsHtml('transfer') || '<option value="">（先添加账户）</option>';
 /* 转入账户也要留住：下拉重建后不还原，转账时选好的目标会被悄悄打回第一个 */
 if (prevTo) toEl.value = prevTo;
 /* 默认账户：优先保留当前选择，其次沿用上次用的，最后取第一个「日常可用」账户 */
-var keep = '';
-if (prev && accountById(prev) && !accountById(prev).archived && allow.indexOf(roleOf(accountById(prev))) >= 0) keep = prev;
-else if (lastAccountId && accountById(lastAccountId) && !accountById(lastAccountId).archived && allow.indexOf(roleOf(accountById(lastAccountId))) >= 0) keep = lastAccountId;
-if (keep) acctEl.value = keep;
-if (!acctEl.value){
-var d = accountsByRole('daily')[0] || activeAccounts()[0];
-if (d) acctEl.value = d.id;
-}
+if (canPostToAccount(accountById(prev), txType)) acctEl.value = prev;
+else if (canPostToAccount(accountById(lastAccountId), txType)) acctEl.value = lastAccountId;
 /* 转账：转入账户不能与转出相同 */
-if (isTransfer){
+if (isTransfer && (!toEl.value || toEl.value === acctEl.value)){
+toEl.value = '';
 for (var i=0;i<toEl.options.length;i++){
 if (toEl.options[i].value !== acctEl.value){ toEl.value = toEl.options[i].value; break; }
 }
@@ -3047,8 +3047,8 @@ if (txType === 'transfer'){
 var toAcc = accountById(document.getElementById('tx-to').value);
 if (!toAcc){ el.innerHTML = '转出账户：' + esc(acc.name) + ' 当前 ' + money(bal); return; }
 var toBal = currentBalances()[toAcc.id] || 0;
-el.innerHTML = esc(acc.name) + ' ' + money(bal) + ' → ' + delta(bal - amt) +
-' · ' + esc(toAcc.name) + ' ' + money(toBal) + ' → ' + delta(toBal + amt);
+el.innerHTML = esc(acc.name) + ' ' + money(bal) + ' → ' + delta(bal + transferBalanceDelta(acc, -amt)) +
+' · ' + esc(toAcc.name) + ' ' + money(toBal) + ' → ' + delta(toBal + transferBalanceDelta(toAcc, amt));
 return;
 }
 var after = (txType === 'income') ? bal + amt : bal - amt;
@@ -4239,6 +4239,11 @@ return c.size;
 CHANGELOG 第一条的 v 必须等于当前版本（release.py 会校验），
 所以「版本号」和「这次改了什么」永远不会对不上；只写用户看得懂的改动。 */
 var CHANGELOG = [
+{v:'189', date:'2026-12-10', items:[
+'还款减少欠款、借款增加欠款；历史转账、余额预览和净资产曲线统一按这个口径计算',
+'合并期间有新记录会重新展示预览，转账草稿保留已选账户',
+'编辑旧流水保留原账户和分类，新增与编辑共用账户规则，大账本编辑单笔更快'
+]},
 {v:'188', date:'2026-12-10', items:[
 '手机上的弹窗、明细列表和横滑区域也会隐藏滚动条，仍可滑动查看全部内容'
 ]},
@@ -5345,12 +5350,14 @@ alert.success('已排除 ' + date.slice(5) + ' 的' +
 /* ================= 交互：编辑流水 ================= */
 function catOptions(typ, sel){
 var cats = typ === 'income' ? IN_CATS : EX_CATS;
+if (cats.indexOf(sel) < 0) cats = [sel].concat(cats);
 return cats.map(function(c){
-return '<option value="' + c + '"' + (c === sel ? ' selected' : '') + '>' + c + '</option>';
+return '<option value="' + esc(c) + '"' + (c === sel ? ' selected' : '') + '>' + esc(c || '未分类') + '</option>';
 }).join('');
 }
-function acctOptions(sel){
-return db.accounts.filter(function(a){ return !a.archived || a.id === sel; }).map(function(a){
+function acctOptions(sel, type, legacyUnassigned){
+var empty = legacyUnassigned ? '<option value="" selected>未关联账户（保留原记录）</option>' : '';
+return empty + db.accounts.filter(function(a){ return canPostToAccount(a, type, sel); }).map(function(a){
 return '<option value="' + a.id + '"' + (a.id === sel ? ' selected' : '') + '>' +
 esc(a.name) + (a.archived ? '（已归档）' : '') + '</option>';
 }).join('');
@@ -5366,17 +5373,17 @@ var body = '<div class="field"><label>日期</label>' +
 if (t.type === 'transfer'){
 body += '<div class="field"><label>金额 (¥)</label>' +
 '<input type="number" id="et-amount" step="0.01" min="0.01" inputmode="decimal" value="' + amtVal + '" placeholder="' + ph + '"></div>' +
-'<div class="field"><label>从</label><select id="et-from">' + acctOptions(t.accountId) + '</select></div>' +
-'<div class="field"><label>转到</label><select id="et-to">' + acctOptions(t.toAccountId) + '</select></div>';
+'<div class="field"><label>从</label><select id="et-from">' + acctOptions(t.accountId, t.type, t.legacyUnassigned) + '</select></div>' +
+'<div class="field"><label>转到</label><select id="et-to">' + acctOptions(t.toAccountId, t.type) + '</select></div>';
 } else if (t.type === 'adjust'){
 body += '<div class="field"><label>调整额 (¥，可负)</label>' +
 '<input type="number" id="et-amount" step="0.01" inputmode="decimal" value="' + amtVal + '" placeholder="' + ph + '"></div>' +
-'<div class="field"><label>账户</label><select id="et-from">' + acctOptions(t.accountId) + '</select></div>';
+'<div class="field"><label>账户</label><select id="et-from">' + acctOptions(t.accountId, t.type, t.legacyUnassigned) + '</select></div>';
 } else {
 body += '<div class="field"><label>金额 (¥)</label>' +
 '<input type="number" id="et-amount" step="0.01" min="0.01" inputmode="decimal" value="' + amtVal + '" placeholder="' + ph + '"></div>' +
 '<div class="field"><label>分类</label><select id="et-cat">' + catOptions(t.type, t.category) + '</select></div>' +
-'<div class="field"><label>账户</label><select id="et-from">' + acctOptions(t.accountId) + '</select></div>' +
+'<div class="field"><label>账户</label><select id="et-from">' + acctOptions(t.accountId, t.type, t.legacyUnassigned) + '</select></div>' +
 '<div class="field"><label style="flex-direction:row;align-items:center;gap:7px;cursor:pointer">' +
 '<input type="checkbox" id="et-reimb" style="width:16px;height:16px" ' +
 (t.reimbursable ? 'checked' : '') + '> 公司报销（总开关开启时不计入统计）</label></div>';
@@ -6348,19 +6355,21 @@ return;
 } catch(e){ /* 老浏览器没有 File 构造器，走下载 */ }
 fallback();
 }
-function exportForecastModes(){
+function exportForecastModes(ledger){
+ledger = ledger || db;
 var excluded = getDailyExcl(), forced = getDailyForceIncl(), modes = Object.create(null);
-db.transactions.forEach(function(t){
+ledger.transactions.forEach(function(t){
 if (t.type !== 'expense') return;
 if (excluded[t.id] === 1) modes[t.id] = 'exclude';
 else if (forced[t.id] === 1) modes[t.id] = 'include';
 });
 return modes;
 }
-function buildBackupPayload(){
+function buildBackupPayload(ledger){
+ledger = ledger || db;
 return {version: 6, exported_at: new Date().toISOString(),
-data: {accounts: db.accounts, transactions: db.transactions,
-dca: db.dca, fixed: db.fixed, skips: db.skips || [], forecastModes: exportForecastModes(),
+data: {accounts: ledger.accounts, transactions: ledger.transactions,
+dca: ledger.dca, fixed: ledger.fixed, skips: ledger.skips || [], forecastModes: exportForecastModes(ledger),
 budgets: loadBudgets(), wishlist: loadWishlist(), quickTemplates: loadQuickTemplates(), salary: salLoad(), payday: cpGetDay(), cycleMode: ovGetCycleMode(), surplusGoal: loadSurplusGoal(),
 themeMode: persistedThemeMode(), customBg: persistedCustomBg()}};
 }
@@ -6556,18 +6565,19 @@ settings.push({field:'customBg', key:THEME_CUSTOM_BG_KEY, label:'自定义背景
 }
 return settings;
 }
-async function restoreBackup(data, settings){
+async function restoreBackup(data, settings, expectedBase){
 var ledger = Object.assign({}, data), written = [];
 try {
 for (var setting of settings){
 delete ledger[setting.field];
 var previous = localStorage.getItem(setting.key);
 localStorage.setItem(setting.key, setting.value);
-written.push({key:setting.key, previous:previous});
+written.push({key:setting.key, previous:previous, value:setting.value});
 }
-return await api('/api/import', {method:'POST', body:ledger});
+return await api('/api/import', {method:'POST', body:ledger, expectedBase:expectedBase});
 } catch(e){
 written.reverse().forEach(function(entry){
+if (localStorage.getItem(entry.key) !== entry.value) return;
 if (entry.previous === null) localStorage.removeItem(entry.key);
 else localStorage.setItem(entry.key, entry.previous);
 });
@@ -6605,7 +6615,7 @@ var data = readBackup(JSON.parse(reader.result));
 var settings = backupSettings(data);
 if (typeof cloudSync !== 'undefined' && cloudSync && cloudSync.openLocalImportModal){
 importingBackup = false;
-cloudSync.openLocalImportModal(data, settings);
+await cloudSync.openLocalImportModal(data, settings);
 return;
 }
 var records = data.transactions || data.expenses || [];
@@ -6803,7 +6813,7 @@ setExcludeReimb(e.target.checked);
 });
 document.getElementById('tx-form').addEventListener('submit', submitTx);
 document.getElementById('tx-amount').addEventListener('input', updateTxHint);
-document.getElementById('tx-acct').addEventListener('change', updateTxHint);
+document.getElementById('tx-acct').addEventListener('change', fillAccountSelects);
 document.getElementById('tx-to').addEventListener('change', updateTxHint);
 document.getElementById('led-month').addEventListener('change', renderLedger);
 ['input', 'change'].forEach(function(type){
@@ -7129,7 +7139,7 @@ inp.addEventListener('input', paint);
 var QUICK_KEY = 'jz_quick_templates';
 var QK_CACHE = [], quickBusy = false;
 function canQuickRecord(a){
-return !!a && !a.archived && ROLE_META[roleOf(a)].inLedger !== false;
+return canPostToAccount(a, 'expense');
 }
 function sanitizeQuickTemplates(list){
 if (!Array.isArray(list)) return [];
@@ -11486,7 +11496,29 @@ alert.error('无法识别配置码，请确认完整复制了 JZSYNC:... 文本�
 });
 }
 }
+async function currentMergeInput(){
+var stored = await window.localDb.snapshot(undefined, true);
+var data = buildBackupPayload(normalize(stored.data)).data, settings = {};
+Object.keys(data).forEach(function(key){
+if (!Object.prototype.hasOwnProperty.call(stored.data, key)) settings[key] = data[key];
+});
+return {
+localData:data,
+localBase:stored.baseline,
+settingsBase:canonicalStr(settings),
+localTombstones:loadTombstones()
+};
+}
+function refreshMergePreview(opts, current){
+openMergeReviewModal(Object.assign({}, opts, current, {refreshed:true}));
+return false;
+}
 function openMergeReviewModal(opts){
+if (window.localDb && opts.localBase === undefined){
+return currentMergeInput().then(function(current){
+openMergeReviewModal(Object.assign({}, opts, current));
+});
+}
 var sourceLabel = opts.sourceLabel || '导入';
 var diff = diffSnapshots(opts.localData, opts.remoteData, {
 useTombstones: !!opts.useTombstones,
@@ -11563,20 +11595,31 @@ var modeTabs = opts.allowOverwrite
 '<button type="button" data-merge-mode="overwrite">覆盖恢复</button>' +
 '</div>'
 : '';
-var body = '<div id="merge-wrap">' + modeTabs +
+var body = '<div id="merge-wrap">' +
+(opts.refreshed ? '<p role="status">预览期间本机账本有变化，已重新比较，请核对后再确认。</p>' : '') + modeTabs +
 '<div id="merge-pane">' + statsHtml() + conflictsHtml() + '</div>' +
 (opts.allowOverwrite ? '<div id="overwrite-pane" style="display:none">' + overwriteHtml() + '</div>' : '') +
 '</div>';
 openModal(opts.title || '合并预览', body, async function(){
-if (mode === 'overwrite'){
-return await opts.onConfirm('overwrite', choices, null);
+if (window.localDb){
+var current = await currentMergeInput();
+if (current.localBase !== opts.localBase ||
+current.settingsBase !== opts.settingsBase ||
+(opts.useTombstones && canonicalStr(current.localTombstones) !== canonicalStr(opts.localTombstones))){
+return refreshMergePreview(opts, current);
 }
-var merged = buildMergedSnapshot(opts.localData, opts.remoteData, choices, {
+}
+try {
+var merged = mode === 'merge' ? buildMergedSnapshot(opts.localData, opts.remoteData, choices, {
 useTombstones: !!opts.useTombstones,
 localTombstones: opts.localTombstones,
 remoteTombstones: opts.remoteTombstones
-});
-return await opts.onConfirm('merge', choices, merged);
+}) : null;
+return await opts.onConfirm(mode, choices, merged, opts.localBase);
+} catch(e){
+if (e.code !== 'STALE_MERGE') throw e;
+return refreshMergePreview(opts, await currentMergeInput());
+}
 }, opts.okLabel || '确认合并');
 var wrap = document.getElementById('merge-wrap');
 var okBtn = document.getElementById('modal-ok');
@@ -11635,7 +11678,7 @@ alert.success('导入完成：' + res.accounts + ' 个账户、' + res.transacti
 return;
 }
 var localData = buildBackupPayload().data;
-openMergeReviewModal({
+return openMergeReviewModal({
 title: '导入备份（支持合账）',
 sourceLabel: '备份文件',
 localData: localData,
@@ -11644,19 +11687,20 @@ remoteSettings: remoteSettings,
 allowOverwrite: true,
 useTombstones: false,
 okLabel: '确认合并导入',
-onConfirm: async function(mode, choices, merged){
+onConfirm: async function(mode, choices, merged, expectedBase){
 try {
 var res;
 if (mode === 'overwrite'){
-res = await restoreBackup(remoteData, remoteSettings);
+res = await restoreBackup(remoteData, remoteSettings, expectedBase);
 await applyRestoredUi(remoteData);
 alert.success('覆盖导入完成：' + res.accounts + ' 个账户、' + res.transactions + ' 条流水。');
 } else {
-res = await restoreBackup(merged.data, merged.settings);
+res = await restoreBackup(merged.data, merged.settings, expectedBase);
 await applyRestoredUi(merged.data);
 alert.success('合并导入完成：共 ' + res.accounts + ' 个账户、' + res.transactions + ' 条流水。');
 }
 } catch(e){
+if (e.code === 'STALE_MERGE') throw e;
 alert.error('导入失败：' + (e.message || '写入出错'));
 return false;
 }
@@ -11736,7 +11780,7 @@ return;
 }
 syncBusy = false;
 renderCard();
-openMergeReviewModal({
+await openMergeReviewModal({
 title: '云端同步合账预览',
 sourceLabel: '云端',
 localData: localData,
@@ -11748,15 +11792,15 @@ useTombstones: true,
 localTombstones: localTombs,
 remoteTombstones: remoteTombs,
 okLabel: '确认合并并同步',
-onConfirm: async function(mode, choices, merged){
+onConfirm: async function(mode, choices, merged, expectedBase){
 syncBusy = true;
 renderCard();
 try {
 if (merged.needsLocalWrite){
-await restoreBackup(merged.data, merged.settings);
+await restoreBackup(merged.data, merged.settings, expectedBase);
 await applyRestoredUi(merged.data);
 }
-var finalTombs = saveTombstones(resolvedTombstones(localTombs, remoteTombs, merged.diff.conflicts, choices));
+var finalTombs = saveTombstones(resolvedTombstones(loadTombstones(), remoteTombs, merged.diff.conflicts, choices));
 var pushSha = pulled.sha;
 if (merged.needsRemotePush || merged.diff.conflicts.length > 0){
 var ct2 = await encryptPayload(buildCloudEnvelopeObject(merged.data, finalTombs), pass);
@@ -11766,6 +11810,7 @@ pushSha = pr2.sha;
 finishSyncMeta(cfg, {sha: pushSha, gistId: pulled.gistId});
 alert.success('云端加密同步完成：当前共 ' + merged.data.accounts.length + ' 个账户、' + merged.data.transactions.length + ' 条流水。');
 } catch(e){
+if (e.code === 'STALE_MERGE') throw e;
 alert.error('同步失败：' + (e.message || '请稍后重试'));
 return false;
 } finally {
@@ -11830,7 +11875,7 @@ var remoteTombs = (dec.payload.syncMeta || {}).tombstones || {};
 var localTombs = loadTombstones();
 syncBusy = false;
 renderCard();
-openMergeReviewModal({
+await openMergeReviewModal({
 title: '从云端拉取还原',
 sourceLabel: '云端',
 localData: localData,
@@ -11841,23 +11886,24 @@ useTombstones: true,
 localTombstones: localTombs,
 remoteTombstones: remoteTombs,
 okLabel: '确认合并到本机',
-onConfirm: async function(mode, choices, merged){
+onConfirm: async function(mode, choices, merged, expectedBase){
 try {
 var res;
 if (mode === 'overwrite'){
-res = await restoreBackup(remoteData, remoteSettings);
+res = await restoreBackup(remoteData, remoteSettings, expectedBase);
 saveTombstones(remoteTombs);
 await applyRestoredUi(remoteData);
 finishSyncMeta(cfg, {sha: pulled.sha, gistId: pulled.gistId});
 alert.success('已从云端覆盖恢复：' + res.accounts + ' 个账户、' + res.transactions + ' 条流水。');
 } else {
-res = await restoreBackup(merged.data, merged.settings);
-saveTombstones(resolvedTombstones(localTombs, remoteTombs, merged.diff.conflicts, choices));
+res = await restoreBackup(merged.data, merged.settings, expectedBase);
+saveTombstones(resolvedTombstones(loadTombstones(), remoteTombs, merged.diff.conflicts, choices));
 await applyRestoredUi(merged.data);
 finishSyncMeta(cfg, {sha: pulled.sha, gistId: pulled.gistId});
 alert.success('已从云端合并还原：共 ' + res.accounts + ' 个账户、' + res.transactions + ' 条流水。');
 }
 } catch(e){
+if (e.code === 'STALE_MERGE') throw e;
 alert.error('拉取恢复失败：' + (e.message || '写入出错'));
 return false;
 }

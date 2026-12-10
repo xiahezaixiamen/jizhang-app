@@ -126,27 +126,58 @@
     });
   }
 
-  /* 批量写：把多次 put/delete 压进同一个事务，保证原子性 */
-  function write(ops) {
+  var LEDGER_STORES = STORES.filter(function(name){ return name !== 'meta'; });
+
+  /* 合并预览和最终覆盖使用相同顺序的原始记录，旧版本页面的写入也能识别。 */
+  function readLedgerRows(tx, done){
+    var rows = [], remaining = LEDGER_STORES.length;
+    LEDGER_STORES.forEach(function(name, i){
+      var req = tx.objectStore(name).getAll();
+      req.onsuccess = function(){
+        rows[i] = req.result;
+        if (--remaining === 0) done(rows);
+      };
+    });
+  }
+
+  function loadLedgerRows(){
+    return ready().then(function(){
+      return new Promise(function(resolve, reject){
+        var tx = db.transaction(LEDGER_STORES, 'readonly');
+        tx.onabort = function(){ reject(tx.error || new Error('读取账本失败')); };
+        readLedgerRows(tx, resolve);
+      });
+    });
+  }
+
+  function write(ops, expectedBase) {
     return ready().then(function () {
       return new Promise(function (resolve, reject) {
         var touched = {};
         ops.forEach(function (op) { touched[op.store] = 1; });
         var names = Object.keys(touched);
         var t = db.transaction(names, 'readwrite');
-        var last = null;
-        try {
-          ops.forEach(function (op) {
-            var s = t.objectStore(op.store);
-            if (op.op === 'put') last = s.put(op.value);
-            else if (op.op === 'add') last = s.add(op.value);
-            else if (op.op === 'del') last = s.delete(op.key);
-            else if (op.op === 'clear') last = s.clear();
-          });
-        } catch (e) { reject(e); return; }
+        var last = null, failure;
+        function applyOps(){
+          try {
+            ops.forEach(function (op) {
+              var s = t.objectStore(op.store);
+              if (op.op === 'put') last = s.put(op.value);
+              else if (op.op === 'add') last = s.add(op.value);
+              else if (op.op === 'del') last = s.delete(op.key);
+              else if (op.op === 'clear') last = s.clear();
+            });
+          } catch(e){ failure = e; t.abort(); }
+        }
+        if (expectedBase === undefined) applyOps();
+        else readLedgerRows(t, function(rows){
+          if (JSON.stringify(rows) === expectedBase) { applyOps(); return; }
+          failure = new Error('本机账本已变化，请重新确认合并预览');
+          failure.code = 'STALE_MERGE';
+          t.abort();
+        });
         t.oncomplete = function () { resolve(last ? last.result : null); };
-        t.onerror = function () { reject(t.error || new Error('保存失败')); };
-        t.onabort = function () { reject(t.error || new Error('保存被中止')); };
+        t.onabort = function () { reject(failure || t.error || new Error('保存被中止')); };
       });
     });
   }
@@ -342,11 +373,9 @@
 
   /* ---------- 组装一份完整数据 ---------- */
 
-  function snapshot(asOf) {
-    return Promise.all([
-      readAll('accounts'), readAll('transactions'), readAll('dca'), readAll('fixed'),
-      readAll('skips')
-    ]).then(function (r) {
+  function snapshot(asOf, forMerge) {
+    return loadLedgerRows().then(function (r) {
+      var baseline = forMerge ? JSON.stringify(r) : null;
       var accounts = r[0].sort(function (a, b) { return (a._seq || 0) - (b._seq || 0); });
       accounts.forEach(function (a) { a.archived = !!a.archived; });
       var txs = r[1].sort(function (a, b) {
@@ -384,11 +413,12 @@
       });
       bumpSeq(accounts);
       bumpSeq(txs);
-      return {
+      var data = {
         accounts: accounts, transactions: txs, dca: dca, fixed: fixed,
         autoTransactions: buildAuto(dca, fixed, accounts, asOf || todayStr(), skips),
         skips: skips
       };
+      return forMerge ? {data:data, baseline:baseline} : data;
     });
   }
 
@@ -399,29 +429,19 @@
     for (var i = 0; i < accounts.length; i++) if (accounts[i].id === aid) { acc = accounts[i]; break; }
     if (!acc) throw new Error('账户不存在');
     var bal = !acc.initial_date || acc.initial_date <= asOf ? Number(acc.initial_balance) || 0 : 0;
-    txs.forEach(function (t) {
+    function apply(t){
       if (t.date > asOf) return;
       var a = Number(t.amount) || 0;
-      if (t.type === 'transfer') {
-        if (t.accountId === aid) bal -= a;
-        if (t.toAccountId === aid) bal += a;
-      } else if (t.accountId === aid) {
-        /* 收支/调整只作用于自己的账户。后端用 SQL 的 account_id 过滤，
-           这里必须显式判断，否则会把全部账户的流水算到当前账户上。 */
+      if (t.type === 'transfer'){
+        if (t.accountId === aid) bal += transferBalanceDelta(acc, -a);
+        if (t.toAccountId === aid) bal += transferBalanceDelta(acc, a);
+      } else if (t.accountId === aid){
         if (t.type === 'income' || t.type === 'adjust') bal += a;
         else if (t.type === 'expense') bal -= a;
       }
-    });
-    virtuals.forEach(function (v) {
-      if (v.date > asOf) return;
-      if (v.type === 'transfer') {
-        if (v.accountId === aid) bal -= v.amount;
-        if (v.toAccountId === aid) bal += v.amount;
-      } else if (v.accountId === aid) {
-        if (v.type === 'expense') bal -= v.amount;
-        else if (v.type === 'income' || v.type === 'adjust') bal += v.amount;
-      }
-    });
+    }
+    txs.forEach(apply);
+    virtuals.forEach(apply);
     return Math.round(bal * 100) / 100;
   }
 
@@ -511,44 +531,61 @@
     });
   }
 
-  function addTransaction(d) {
-    var typ = d.type || 'expense';
+  function transactionRow(d, cur, accounts) {
+    var typ = cur ? cur.type : (d.type || 'expense');
     if (!TX_TYPES[typ]) throw new Error('记录类型无效');
-    var date = checkDate(d.date);
     var aid = clip(d.account_id, 40);
-    var toAid = clip(d.to_account_id, 40);
-    var note = clip(d.note, 60);
-    var category = clip(d.category, 20);
-    var amount;
-
-    if (typ === 'expense' || typ === 'income') {
-      if (!aid) throw new Error('请选择账户');
-      if (!category) category = '其他';
-      amount = checkAmount(d.amount);
-    } else if (typ === 'transfer') {
-      if (!aid || !toAid) throw new Error('请选择转出和转入账户');
+    var toAid = typ === 'transfer' ? clip(d.to_account_id, 40) : '';
+    var legacy = !aid && cur && cur.type === 'expense' && !cur.accountId;
+    if (!legacy && !canPostToAccount(accounts.get(aid), typ, cur && cur.accountId))
+      throw new Error('请选择可用于这笔流水的账户');
+    if (typ === 'transfer'){
       if (aid === toAid) throw new Error('转出与转入不能是同一个账户');
-      amount = checkAmount(d.amount);
-      category = '';
-    } else {
-      if (!aid) throw new Error('请选择账户');
-      amount = checkAmount(d.amount, true);
-      category = '';
+      if (!canPostToAccount(accounts.get(toAid), typ, cur && cur.toAccountId))
+        throw new Error('请选择可用的转入账户');
     }
+    var hasCategory = typ === 'income' || typ === 'expense';
+    var category = clip(d.category, 20);
+    if (!category && (!cur || cur.category)) category = '其他';
+    var row = Object.assign({}, cur || {id:newId(), _seq:nextSeq(), created_at:new Date().toISOString()}, {
+      date:checkDate(d.date), type:typ, accountId:aid, toAccountId:toAid,
+      amount:checkAmount(d.amount, typ === 'adjust'), category:hasCategory ? category : '',
+      note:clip(d.note, 60), reimbursable:hasCategory && !!d.reimbursable
+    });
+    if (legacy) row.legacyUnassigned = true;
+    else delete row.legacyUnassigned;
+    return row;
+  }
 
-    return readAll('accounts').then(function (rows) {
-      var ids = {};
-      rows.forEach(function (a) { ids[a.id] = 1; });
-      if (aid && !ids[aid]) throw new Error('账户不存在');
-      if (toAid && !ids[toAid]) throw new Error('账户不存在');
-      var row = {
-        id: newId(), date: date, type: typ, accountId: aid,
-        toAccountId: typ === 'transfer' ? toAid : '', category: category,
-        amount: amount, note: note,
-        reimbursable: (typ === 'expense' || typ === 'income') && !!d.reimbursable,
-        _seq: nextSeq(), created_at: new Date().toISOString()
-      };
-      return write([{ op: 'put', store: 'transactions', value: row }]).then(function () { return row; });
+  function saveTransaction(d, tid) {
+    return ready().then(function () {
+      return new Promise(function(resolve, reject){
+        var tx = db.transaction(['accounts', 'transactions'], 'readwrite');
+        var ledger = tx.objectStore('transactions'), accounts = tx.objectStore('accounts');
+        var current = tid ? ledger.get(tid) : null;
+        var accountIds = [clip(d.account_id, 40), clip(d.to_account_id, 40)].filter(Boolean);
+        var rows = new Map(), failure, saved;
+        function save(){
+          try {
+            if (current && !current.result) throw new Error('记录不存在');
+            saved = transactionRow(d, current && current.result, rows);
+            if (tid) ledger.put(saved); else ledger.add(saved);
+          } catch(e){ failure = e; tx.abort(); }
+        }
+        /* 同一事务的请求按排队顺序完成；最后一个读取完成时再验证并写入。 */
+        if (accountIds.length){
+          accountIds.forEach(function(id, index){
+            var request = accounts.get(id);
+            request.onsuccess = function(){
+              rows.set(id, request.result);
+              if (index === accountIds.length - 1) save();
+            };
+          });
+        } else if (current) current.onsuccess = save;
+        else save();
+        tx.oncomplete = function(){ resolve(saved); };
+        tx.onabort = function(){ reject(failure || tx.error || new Error('流水保存失败')); };
+      });
     });
   }
 
@@ -580,7 +617,7 @@
               })) throw new Error('此批次已保存，记录已有变化，请核对流水');
               return;
             }
-            var active = new Set(accounts.result.filter(function (a) { return !a.archived; }).map(function (a) { return a.id; }));
+            var active = new Set(accounts.result.filter(function (a) { return canPostToAccount(a, 'expense'); }).map(function (a) { return a.id; }));
             rows.forEach(function (r) {
               if (!active.has(r.accountId)) throw new Error('付款账户已停用或不存在');
               ledger.add(Object.assign({_seq: nextSeq(), created_at: new Date().toISOString()}, r));
@@ -629,56 +666,6 @@
           if (row === lastDeletedTx) lastDeletedTx = null;
           resolve({id:id});
         };
-      });
-    });
-  }
-
-  /* 编辑流水：类型不可变更，其余字段与新增同一套校验 */
-  function updateTransaction(tid, d) {
-    return Promise.all([readAll('transactions'), readAll('accounts')]).then(function (r) {
-      var txs = r[0], accounts = r[1];
-      var cur = null;
-      for (var i = 0; i < txs.length; i++) if (txs[i].id === tid) { cur = txs[i]; break; }
-      if (!cur) throw new Error('记录不存在');
-
-      var typ = cur.type;
-      var date = checkDate(d.date);
-      var aid = clip(d.account_id, 40);
-      var toAid = clip(d.to_account_id, 40);
-      var note = clip(d.note, 60);
-      var category = clip(d.category, 20);
-      var amount;
-
-      if (typ === 'expense' || typ === 'income') {
-        if (!aid) throw new Error('请选择账户');
-        if (!category) category = '其他';
-        amount = checkAmount(d.amount);
-      } else if (typ === 'transfer') {
-        if (!aid || !toAid) throw new Error('请选择转出和转入账户');
-        if (aid === toAid) throw new Error('转出与转入不能是同一个账户');
-        amount = checkAmount(d.amount);
-        category = '';
-      } else {
-        if (!aid) throw new Error('请选择账户');
-        amount = checkAmount(d.amount, true);
-        category = '';
-      }
-      if (typ !== 'transfer') toAid = '';
-
-      var ids = {};
-      accounts.forEach(function (a) { ids[a.id] = 1; });
-      if (aid && !ids[aid]) throw new Error('账户不存在');
-      if (toAid && !ids[toAid]) throw new Error('账户不存在');
-
-      var row = Object.assign({}, cur, {
-        date: date, accountId: aid, toAccountId: toAid,
-        category: category, amount: amount, note: note,
-        reimbursable: (typ === 'expense' || typ === 'income') && !!d.reimbursable
-      });
-      return write([{ op: 'put', store: 'transactions', value: row }]).then(function () {
-        return { id: tid, date: date, type: typ, accountId: aid,
-                 toAccountId: toAid, category: category, amount: amount, note: note,
-                 reimbursable: row.reimbursable };
       });
     });
   }
@@ -1214,12 +1201,12 @@
     return normalized;
   };
 
-  function replaceAll(d) {
+  function replaceAll(d, expectedBase) {
     var parsed = prepareBackup(d);
-    var clears = STORES.filter(function (n) { return n !== 'meta'; }).map(function (n) {
+    var clears = LEDGER_STORES.map(function (n) {
       return { op: 'clear', store: n };
     });
-    return write(clears.concat(parsed.ops)).then(function () {
+    return write(clears.concat(parsed.ops), expectedBase).then(function () {
       seq = parsed.order;
       return { accounts: parsed.accounts, transactions: parsed.transactions };
     });
@@ -1237,11 +1224,11 @@
     if (method === 'GET' && path.split('?')[0] === '/api/data') return snapshot();
 
     if (method === 'POST' && path.split('?')[0] === '/api/accounts') return addAccount(body);
-    if (method === 'POST' && path.split('?')[0] === '/api/transactions') return addTransaction(body);
+    if (method === 'POST' && path.split('?')[0] === '/api/transactions') return saveTransaction(body);
     if (method === 'POST' && path === '/api/transactions/restore') return restoreDeletedTx(body.id);
     if (method === 'POST' && path.split('?')[0] === '/api/transactions/batch') return addExpenseBatch(body);
     if (method === 'POST' && path.split('?')[0] === '/api/revalue') return revalue(body);
-    if (method === 'POST' && path.split('?')[0] === '/api/import') return replaceAll(body);
+    if (method === 'POST' && path.split('?')[0] === '/api/import') return replaceAll(body, opts.expectedBase);
     if (method === 'POST' && path.split('?')[0] === '/api/clear') return clearAll();
     if (method === 'POST' && path.split('?')[0] === '/api/dca') return saveDca(body);
     if (method === 'POST' && path.split('?')[0] === '/api/fixed') return saveFixed(body);
@@ -1251,7 +1238,7 @@
       return updateAccount(parts[2], body);
     }
     if (method === 'PUT' && parts.length === 3 && parts[1] === 'transactions') {
-      return updateTransaction(parts[2], body);
+      return saveTransaction(body, parts[2]);
     }
     if (method === 'DELETE' && parts.length === 3 && parts[1] === 'accounts') {
       return deleteAccount(parts[2]);
