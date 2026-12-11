@@ -589,17 +589,24 @@
     });
   }
 
-  function addExpenseBatch(d) {
-    if (typeof d.batch_id !== 'string' || !/^[a-f0-9]{32}$/.test(d.batch_id)) throw new Error('拆账批次无效');
-    if (!Array.isArray(d.items) || !d.items.length || d.items.length > 100) throw new Error('一次可以记 1 至 100 笔支出');
+  function addTransactionBatch(d, importBill) {
+    if (typeof d.batch_id !== 'string' || !/^[a-f0-9]{32}$/.test(d.batch_id)) throw new Error('记账批次无效');
+    if (!Array.isArray(d.items) || !d.items.length || d.items.length > 100) throw new Error('一次可以记 1 至 100 笔流水');
     var prefix = 'b' + d.batch_id + '-';
+    var types = importBill ? ['expense','income','transfer'] : ['expense'];
     var rows = d.items.map(function (item, i) {
-      if (!item || (item.type !== undefined && item.type !== 'expense')) throw new Error('一句话拆账只支持支出');
+      var type = item && item.type;
+      if (item && !importBill && type === undefined) type = 'expense';
+      if (!types.includes(type)){
+        throw new Error(importBill ? '记录类型无效' : '一句话拆账只支持支出');
+      }
       var amount = checkAmount(item.amount);
       if (amount <= 0) throw new Error('金额至少为 0.01 元');
-      return {id: prefix + i, type: 'expense', date: checkDate(item.date), accountId: clip(item.account_id, 40),
-        toAccountId: '', amount: amount, category: clip(item.category, 20) || '其他', note: clip(item.note, 60),
-        reimbursable: !!item.reimbursable};
+      var transfer = type === 'transfer';
+      return {id: prefix + i, type: type, date: checkDate(item.date), accountId: clip(item.account_id, 40),
+        toAccountId: transfer ? clip(item.to_account_id, 40) : '', amount: amount,
+        category: transfer ? '' : (clip(item.category, 20) || '其他'), note: clip(item.note, 60),
+        reimbursable: !transfer && !!item.reimbursable};
     });
     return ready().then(function () {
       return new Promise(function (resolve, reject) {
@@ -617,15 +624,19 @@
               })) throw new Error('此批次已保存，记录已有变化，请核对流水');
               return;
             }
-            var active = new Set(accounts.result.filter(function (a) { return canPostToAccount(a, 'expense'); }).map(function (a) { return a.id; }));
+            var byAccount = new Map(accounts.result.map(function (a) { return [a.id, a]; }));
             rows.forEach(function (r) {
-              if (!active.has(r.accountId)) throw new Error('付款账户已停用或不存在');
+              if (!canPostToAccount(byAccount.get(r.accountId), r.type)) throw new Error('账户已停用或不可用于该流水');
+              if (r.type === 'transfer'){
+                if (r.accountId === r.toAccountId) throw new Error('转出与转入不能是同一个账户');
+                if (!canPostToAccount(byAccount.get(r.toAccountId), r.type)) throw new Error('请选择可用的转入账户');
+              }
               ledger.add(Object.assign({_seq: nextSeq(), created_at: new Date().toISOString()}, r));
             });
           } catch (e) { failure = e; tx.abort(); }
         };
         tx.oncomplete = function () { resolve({count: rows.length}); };
-        tx.onabort = function () { reject(failure || tx.error || new Error('拆账保存失败')); };
+        tx.onabort = function () { reject(failure || tx.error || new Error('批量记账失败')); };
       });
     });
   }
@@ -1226,7 +1237,8 @@
     if (method === 'POST' && path.split('?')[0] === '/api/accounts') return addAccount(body);
     if (method === 'POST' && path.split('?')[0] === '/api/transactions') return saveTransaction(body);
     if (method === 'POST' && path === '/api/transactions/restore') return restoreDeletedTx(body.id);
-    if (method === 'POST' && path.split('?')[0] === '/api/transactions/batch') return addExpenseBatch(body);
+    if (method === 'POST' && path.split('?')[0] === '/api/transactions/batch') return addTransactionBatch(body, false);
+    if (method === 'POST' && path.split('?')[0] === '/api/transactions/import-batch') return addTransactionBatch(body, true);
     if (method === 'POST' && path.split('?')[0] === '/api/revalue') return revalue(body);
     if (method === 'POST' && path.split('?')[0] === '/api/import') return replaceAll(body, opts.expectedBase);
     if (method === 'POST' && path.split('?')[0] === '/api/clear') return clearAll();
