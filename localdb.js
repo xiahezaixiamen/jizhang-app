@@ -558,6 +558,9 @@
     });
     if (legacy) row.legacyUnassigned = true;
     else delete row.legacyUnassigned;
+    if (cur && Array.isArray(d.removeBillSources)){
+      row.billSources = billSources(cur.billSources).filter(function(s){ return !d.removeBillSources.includes(s.id); });
+    }
     return row;
   }
 
@@ -641,6 +644,96 @@
         };
         tx.oncomplete = function () { resolve({count: rows.length}); };
         tx.onabort = function () { reject(failure || tx.error || new Error('批量记账失败')); };
+      });
+    });
+  }
+
+  function commitBillImport(d) {
+    if (typeof d.batch_id !== 'string' || !/^[a-f0-9]{32}$/.test(d.batch_id)) throw new Error('记账批次无效');
+    if (!Array.isArray(d.actions) || !d.actions.length || d.actions.length > 100){
+      throw new Error('一次可以记 1 至 100 笔流水');
+    }
+    var keys = new Set();
+    var prepared = d.actions.map(function(a){
+      var source = a && billSource(a.source), scope = a && a.match;
+      if (!source || !scope || !['expense','income','transfer'].includes(scope.type)){
+        throw new Error('账单来源或流水类型无效');
+      }
+      if (keys.has(source.id)) throw new Error('同一截图流水只能提交一次');
+      keys.add(source.id);
+      source.batch = d.batch_id;
+      var amount = checkAmount(scope.amount);
+      if (amount <= 0) throw new Error('金额至少为 0.01 元');
+      return {action:a, source:source, date:checkDate(scope.date), type:scope.type, amount:amount};
+    });
+    var linked = prepared.filter(function(p){ return p.action.target || p.action.targetSource; }).length;
+    return ready().then(function(){
+      return new Promise(function(resolve,reject){
+        var tx = db.transaction(['accounts','transactions'], 'readwrite');
+        var ledger = tx.objectStore('transactions'), failure;
+        var accounts = tx.objectStore('accounts').getAll(), previous = ledger.getAll();
+        var result = {count:prepared.length - linked, linked:linked};
+        previous.onsuccess = function(){
+          try {
+            var byId = new Map(), existing = new Map(), resolved = new Map(), linkedAccounts = new Map();
+            previous.result.forEach(function(r){
+              byId.set(r.id, r);
+              billSources(r.billSources).forEach(function(s){
+                existing.set(s.id, (existing.get(s.id) || []).concat(s.batch));
+              });
+            });
+            if (prepared.every(function(p){
+              var batches = existing.get(p.source.id);
+              return batches && batches.length === 1 && batches[0] === d.batch_id;
+            })) return;
+            var conflicts = prepared.filter(function(p){
+              var scope = billImportScope(previous.result, p.date, p.type, p.amount, p.source);
+              return existing.has(p.source.id) ||
+                JSON.stringify(billImportSnapshot(scope)) !== JSON.stringify(p.action.seen) ||
+                (p.action.target && !scope.some(function(r){ return r.id === p.action.target; }));
+            }).map(function(p){ return p.source.id; });
+            if (conflicts.length){ result = {conflicts:conflicts}; return; }
+
+            var byAccount = new Map(accounts.result.map(function(a){ return [a.id,a]; }));
+            prepared.forEach(function(p,i){
+              var a = p.action, target = a.target, row;
+              if (a.targetSource){
+                target = resolved.get(a.targetSource);
+                if (!target) throw new Error('关联的预览流水需要先保存');
+              }
+              if (target){
+                row = byId.get(target);
+                if (!row || row.type !== p.type || Math.round(row.amount * 100) !== Math.round(p.amount * 100)){
+                  throw new Error('关联流水的金额或方向不一致');
+                }
+                var aid = clip(a.targetAccount, 40) || row.accountId;
+                if (linkedAccounts.has(target) && linkedAccounts.get(target) !== aid){
+                  throw new Error('同笔关联选择了不同扣款账户，请重新核对');
+                }
+                linkedAccounts.set(target,aid);
+                if (aid !== row.accountId){
+                  if (row.type === 'transfer') throw new Error('请在转账记录中修改转出账户');
+                  if (!canPostToAccount(byAccount.get(aid), row.type)) throw new Error('账户已停用或不可用于该流水');
+                  row.accountId = aid;
+                  delete row.legacyUnassigned;
+                }
+                row.billSources = billSources((row.billSources || []).concat(p.source));
+                ledger.put(row);
+              } else {
+                if (!a.item || a.item.type !== p.type) throw new Error('记录类型无效');
+                row = transactionRow(a.item, null, byAccount);
+                if (row.date !== p.date || row.amount !== p.amount) throw new Error('预览中的金额或日期已变化');
+                row.id = 'b' + d.batch_id + '-' + i;
+                row.billSources = [p.source];
+                ledger.add(row);
+                byId.set(row.id, row);
+              }
+              resolved.set(p.source.id, row.id);
+            });
+          } catch(e){ failure = e; tx.abort(); }
+        };
+        tx.oncomplete = function(){ resolve(result); };
+        tx.onabort = function(){ reject(failure || tx.error || new Error('账单保存失败')); };
       });
     });
   }
@@ -1141,6 +1234,9 @@
         txOps[txOps.length - 1].value.sourceDcaRule = clip(t.sourceDcaRule, 40);
       }
       if (legacyExpense) txOps[txOps.length - 1].value.legacyUnassigned = true;
+      if (Array.isArray(t.billSources) && t.billSources.length){
+        txOps[txOps.length - 1].value.billSources = billSources(t.billSources);
+      }
     });
 
     /* 配置版本一并恢复：换手机搬家时定投/固定支出不该丢 */
@@ -1242,7 +1338,9 @@
     if (method === 'POST' && path.split('?')[0] === '/api/transactions') return saveTransaction(body);
     if (method === 'POST' && path === '/api/transactions/restore') return restoreDeletedTx(body.id);
     if (method === 'POST' && path.split('?')[0] === '/api/transactions/batch') return addTransactionBatch(body, false);
-    if (method === 'POST' && path.split('?')[0] === '/api/transactions/import-batch') return addTransactionBatch(body, true);
+    if (method === 'POST' && path.split('?')[0] === '/api/transactions/import-batch'){
+      return Object.hasOwn(body, 'actions') ? commitBillImport(body) : addTransactionBatch(body, true);
+    }
     if (method === 'POST' && path.split('?')[0] === '/api/revalue') return revalue(body);
     if (method === 'POST' && path.split('?')[0] === '/api/import') return replaceAll(body, opts.expectedBase);
     if (method === 'POST' && path.split('?')[0] === '/api/clear') return clearAll();
