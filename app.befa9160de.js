@@ -4305,6 +4305,9 @@ return c.size;
 CHANGELOG 第一条的 v 必须等于当前版本（release.py 会校验），
 所以「版本号」和「这次改了什么」永远不会对不上；只写用户看得懂的改动。 */
 var CHANGELOG = [
+{v:'201', date:'2026-12-11', items:[
+'优化弹窗交互与页面细节体验'
+]},
 {v:'200', date:'2026-12-11', items:[
 '优化界面交互细节'
 ]},
@@ -13219,7 +13222,7 @@ updateValuationRefreshBtn();
 }
 async function fetchFundQuote(code, customBaseUrl, controller){
 var c = String(code || '').trim();
-if (!/^\d{6}$/.test(c)) throw new Error('请输入 6 位数字基金代码（如 016452）');
+if (!/^\d{6}$/.test(c)) throw new Error('请输入 6 位数字基金代码');
 var base = validValuationUrl(customBaseUrl != null ? customBaseUrl : getValuationUrl());
 if (!base) throw new Error('请先在「数据 → 涨跌估值」配置有效的行情代理地址');
 var ctrl = controller || (typeof AbortController !== 'undefined' ? new AbortController() : null);
@@ -13472,21 +13475,26 @@ var subMeta = (typeof privacyOn !== 'undefined' && privacyOn)
 var hasDca = h.dcaAmount > 0;
 var dcaVal = hasDca ? String(h.dcaAmount) : '';
 return '<div class="fh-item">' +
+'<div class="fh-item-head">' +
 '<div class="fh-item-main">' +
-'<div class="fh-item-title-row">' +
 '<div class="fh-item-title">' + esc(h.name || ('基金 ' + h.code)) + '</div>' +
-'<button type="button" class="fh-dca-pill' + (hasDca ? ' is-on' : '') + '" data-fh-dca-toggle="' + esc(h.id) + '" aria-pressed="' + (hasDca ? 'true' : 'false') + '">' +
-(hasDca ? '定投中' : '定投') +
-'</button>' +
-'</div>' +
 '<div class="fh-item-meta">' + subMeta + '</div>' +
-'<label class="fh-dca-row" data-fh-dca-wrap="' + esc(h.id) + '"' + (hasDca ? '' : ' hidden') + '><span>每工作日(¥)</span>' +
-'<input type="number" class="fh-dca-input" step="0.01" min="0" inputmode="decimal" data-fh-dca="' + esc(h.id) + '" value="' + esc(dcaVal) + '">' +
-'</label>' +
 '</div>' +
-'<div class="fh-item-right">' +
 '<div class="fh-item-nums">' + metricHtml + '</div>' +
-'<button type="button" class="btn btn-sm btn-danger fh-del-btn" data-fh-del="' + esc(h.id) + '">解绑</button>' +
+'</div>' +
+'<div class="fh-item-foot">' +
+'<label class="rb-sw fh-dca-sw">' +
+'<input type="checkbox" data-fh-dca-toggle="' + esc(h.id) + '"' + (hasDca ? ' checked' : '') + '>' +
+'<span>定投</span>' +
+'</label>' +
+'<div class="fh-dca-inline" data-fh-dca-wrap="' + esc(h.id) + '"' + (hasDca ? '' : ' hidden') + '>' +
+'<span class="fh-dca-lab">每工作日</span>' +
+'<span class="fh-dca-box"><span class="fh-dca-yen">¥</span>' +
+'<input type="number" class="fh-dca-input" step="0.01" min="0" inputmode="decimal" data-fh-dca="' + esc(h.id) + '" value="' + esc(dcaVal) + '">' +
+'</span>' +
+'</div>' +
+'<span class="spacer"></span>' +
+'<button type="button" class="fh-del-btn" data-fh-del="' + esc(h.id) + '">解绑</button>' +
 '</div>' +
 '</div>';
 }).join('');
@@ -13510,7 +13518,7 @@ var body =
 '<div class="field"><label for="fh-cost">投入本金（选填，¥）</label>' +
 '<input type="number" id="fh-cost" step="0.01" min="0" inputmode="decimal"></div>' +
 '</div>' +
-'<label class="fh-dca-toggle-add" for="fh-dca-on"><input type="checkbox" id="fh-dca-on"> 设为工作日定投</label>' +
+'<label class="rb-sw fh-dca-sw-add" for="fh-dca-on"><input type="checkbox" id="fh-dca-on"><span>设为工作日定投</span></label>' +
 '<div class="field" id="fh-dca-field" hidden><label for="fh-dca">每工作日定投金额 (¥)</label>' +
 '<input type="number" id="fh-dca" step="0.01" min="0" inputmode="decimal"></div>' +
 '<div class="field" id="fh-manual-nav-wrap" hidden>' +
@@ -13537,7 +13545,6 @@ if (dcaOnEl && dcaFieldEl){
 dcaOnEl.addEventListener('change', function(){
 dcaFieldEl.hidden = !dcaOnEl.checked;
 if (!dcaOnEl.checked && dcaEl) dcaEl.value = '';
-if (dcaOnEl.checked && dcaEl) dcaEl.focus();
 });
 }
 var manualNavEl = document.getElementById('fh-manual-nav');
@@ -13584,19 +13591,14 @@ if (typeof renderOverview === 'function') renderOverview();
 updateValuationRefreshBtn();
 });
 });
-listWrap.querySelectorAll('[data-fh-dca-toggle]').forEach(function(btn){
-btn.addEventListener('click', function(){
-var hid = btn.getAttribute('data-fh-dca-toggle');
+listWrap.querySelectorAll('[data-fh-dca-toggle]').forEach(function(chk){
+chk.addEventListener('change', function(){
+var hid = chk.getAttribute('data-fh-dca-toggle');
 var wrap = listWrap.querySelector('[data-fh-dca-wrap="' + hid + '"]');
 var inp = listWrap.querySelector('[data-fh-dca="' + hid + '"]');
-var turningOn = !btn.classList.contains('is-on');
-btn.classList.toggle('is-on', turningOn);
-btn.setAttribute('aria-pressed', turningOn ? 'true' : 'false');
-btn.textContent = turningOn ? '定投中' : '定投';
+var turningOn = !!chk.checked;
 if (wrap) wrap.hidden = !turningOn;
-if (turningOn){
-if (inp) inp.focus();
-} else {
+if (!turningOn){
 if (inp) inp.value = '';
 var map = loadFundHoldings();
 map[aid] = (map[aid] || []).map(function(item){
@@ -13630,7 +13632,7 @@ if (!/^\d{6}$/.test(code)){
 if (quoteBox){
 quoteBox.hidden = false;
 quoteBox.className = 'fh-quote-box is-err';
-quoteBox.textContent = '请输入 6 位数字基金代码（例如 016452）。';
+quoteBox.textContent = '请输入 6 位数字基金代码。';
 }
 return;
 }

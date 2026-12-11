@@ -2,6 +2,9 @@
 
 > 在线访问：https://xiahezaixiamen.github.io/jizhang-app/
 
+## v201 (2026-12-11)
+- 优化弹窗交互与页面细节体验
+
 ## v200 (2026-12-11)
 - 优化界面交互细节
 
