@@ -2540,11 +2540,14 @@ var cls = role === 'debt' ? 'tag-liab'
 : role === 'wealth' ? 'tag-wealth'
 : a.type === 'bank' ? 'tag-bank'
 : role === 'hold' ? 'tag-invest' : 'tag-cash';
+var holdUi = typeof renderAccountHoldingsUi === 'function' ? renderAccountHoldingsUi(a.id) : {btn:'', sub:''};
 return '<tr class="acct-row" role="button" tabindex="0" data-act="acct-sheet" data-id="' + esc(a.id) + '">' +
-'<td><strong>' + esc(a.name) + '</strong>' +
-'<span class="tag ' + cls + ' acct-mob-tag">' + meta.label + '</span> ' +
-'<button class="btn btn-sm acct-desk-edit" style="padding:1px 8px;font-size:11px" data-act="acct-edit" data-id="' + esc(a.id) + '">编辑</button>' +
-(a.note ? '<br><span class="muted" style="font-size:11px">' + esc(a.note) + '</span>' : '') + '</td>' +
+'<td><div class="acct-main-line"><strong>' + esc(a.name) + '</strong>' +
+'<span class="tag ' + cls + ' acct-mob-tag">' + meta.label + '</span>' +
+holdUi.btn +
+' <button class="btn btn-sm acct-desk-edit" style="padding:1px 8px;font-size:11px" data-act="acct-edit" data-id="' + esc(a.id) + '">编辑</button></div>' +
+(a.note ? '<span class="muted acct-note-line" style="font-size:11px">' + esc(a.note) + '</span>' : '') +
+holdUi.sub + '</td>' +
 '<td><span class="tag ' + cls + '">' + meta.label + '</span></td>' +
 '<td class="num" style="font-variant-numeric:tabular-nums' + (b < -0.005 && !privacyOn ? ';color:var(--red)' : '') + '">' +
 '<span>' + money(b) + '</span><span class="acct-chev" aria-hidden="true">›</span></td>' +
@@ -2584,6 +2587,7 @@ document.getElementById('ov-accounts').innerHTML =
 ? '<table><thead><tr><th>账户</th><th>类型</th><th class="num">当前余额</th><th style="text-align:right">操作</th></tr></thead><tbody>' + body + '</tbody></table>'
 : (arch.length ? emptyBox('当前没有活跃账户，可在下方恢复已归档账户') : emptyBox('还没有账户，点击右上角「添加账户」开始'))) +
 archHtml;
+if (typeof updateValuationRefreshBtn === 'function') updateValuationRefreshBtn();
 if (typeof renderOverviewExtras === 'function') renderOverviewExtras();
 }
 var SURPLUS_GOAL_KEY = 'jz_surplus_goal';
@@ -4301,6 +4305,10 @@ return c.size;
 CHANGELOG 第一条的 v 必须等于当前版本（release.py 会校验），
 所以「版本号」和「这次改了什么」永远不会对不上；只写用户看得懂的改动。 */
 var CHANGELOG = [
+{v:'197', date:'2026-12-11', items:[
+'数据页新增「涨跌估值」开关（默认关闭），开启后可在账户行绑定基金代码与当前持仓金额',
+'支持按最新收盘净值自动或手动校准账户余额，不影响历史收支流水，隐私模式下自动隐藏估值与盈亏'
+]},
 {v:'196', date:'2026-12-11', items:[
 '截图导入会集中显示疑似重复流水，可关联微信和银行卡账单，扣款按实际账户记录',
 '普通流水默认选中，可展开编辑。核对完一次保存，流水可查看和移除账单来源'
@@ -6329,6 +6337,10 @@ var body =
 (a.note ? ' <span class="muted small">· ' + esc(a.note) + '</span>' : '') + '</span>' +
 '<b' + (b < -0.005 && !privacyOn ? ' style="color:var(--red)"' : '') + '>' + money(b) + '</b></div>' +
 '<div class="act-list">' +
+(typeof isValuationEnabled === 'function' && isValuationEnabled()
+? '<button type="button" class="act-btn" data-act="acct-holdings" data-id="' + esc(a.id) + '">' +
+'<span>基金持仓 / 涨跌估值<br><small>绑定基金代码与市值，按收盘净值自动校准余额</small></span><span>›</span></button>'
+: '') +
 '<button type="button" class="act-btn" data-act="acct-revalue" data-id="' + esc(a.id) + '">' +
 '<span>更新余额 / 最新市值<br><small>' + (isCash ? '核对实际余额，差额记为调整' : '更新股票/基金最新持仓市值') + '</small></span><span>›</span></button>' +
 '<button type="button" class="act-btn" data-act="acct-transfer" data-id="' + esc(a.id) + '">' +
@@ -6410,6 +6422,7 @@ body += '<div class="note">此操作不可撤销。建议先导出一份备份�
 openModal('删除账户', body, async function(){
 try {
 await api('/api/accounts/' + id, {method:'DELETE'});
+if (typeof removeAccountHoldings === 'function') removeAccountHoldings(id);
 await reload();
 } catch(e){
 alert.error(e.message);
@@ -6470,6 +6483,7 @@ return {version: 6, exported_at: new Date().toISOString(),
 data: {accounts: ledger.accounts, transactions: ledger.transactions,
 dca: ledger.dca, fixed: ledger.fixed, skips: ledger.skips || [], forecastModes: exportForecastModes(ledger),
 budgets: loadBudgets(), wishlist: loadWishlist(), quickTemplates: loadQuickTemplates(), salary: salLoad(), payday: cpGetDay(), cycleMode: ovGetCycleMode(), surplusGoal: loadSurplusGoal(),
+fundHoldings: typeof loadFundHoldings === 'function' ? loadFundHoldings() : {},
 themeMode: persistedThemeMode(), customBg: persistedCustomBg()}};
 }
 function exportJSON(){
@@ -6651,6 +6665,14 @@ if ('surplusGoal' in data){
 if (!validSurplusGoal(data.surplusGoal)) throw Error('结余目标金额无效');
 add('surplusGoal', SURPLUS_GOAL_KEY, '结余目标', data.surplusGoal);
 }
+if ('fundHoldings' in data && typeof normalizeFundHoldings === 'function'){
+if (!data.fundHoldings || typeof data.fundHoldings !== 'object' || Array.isArray(data.fundHoldings)){
+throw Error('基金持仓格式有误');
+}
+var fhClean = normalizeFundHoldings(data.fundHoldings);
+var fhCount = Object.keys(fhClean).reduce(function(s, k){ return s + fhClean[k].length; }, 0);
+add('fundHoldings', VAL_HOLDINGS_KEY, '基金持仓（' + fhCount + ' 只）', fhClean);
+}
 if ('themeMode' in data){
 if (data.themeMode !== 'auto' && data.themeMode !== 'light' && data.themeMode !== 'dark' && data.themeMode !== 'custom'){
 throw Error('外观模式无效');
@@ -6795,6 +6817,10 @@ alert('载入失败：' + e.message);
 ;
 var ACTIONS = {
 'acct-sheet': openAccountSheet,
+'acct-holdings': function(id){ if (typeof openHoldingsModal === 'function') openHoldingsModal(id); },
+'val-refresh-all': function(){ if (typeof syncAllValuations === 'function') return syncAllValuations({force: true, silent: false}); },
+'val-test': function(){ if (typeof testValuationConnection === 'function') return testValuationConnection(); },
+'val-save': function(){ if (typeof saveValuationConfig === 'function') saveValuationConfig(); },
 'acct-edit': openEditAccountModal,
 'acct-revalue': openRevalueModal,
 'acct-transfer': openTransferModal,
@@ -7003,6 +7029,10 @@ errBox.textContent = '数据未能加载：' + e.message + '（本地数据加�
 return;
 }
 watchLedgerChanges();
+if (typeof initValuationUi === 'function') initValuationUi();
+if (typeof syncAllValuations === 'function' && typeof isValuationEnabled === 'function' && isValuationEnabled()){
+syncAllValuations({force: false, silent: true}).catch(function(){});
+}
 try {
 var legacy = lsGet(LS_KEY);
 if (legacy && !db.accounts.length){
@@ -10892,6 +10922,12 @@ return '月薪 ' + maskMoney(val && val.monthly || 0) + ' · ' + ((val && val.st
 if (field === 'payday') return '每月 ' + val + ' 号发薪';
 if (field === 'cycleMode') return val === 'payday' ? '按发薪周期统计' : '按自然月统计';
 if (field === 'surplusGoal') return '月结余目标 ' + maskMoney(val || 0);
+if (field === 'fundHoldings'){
+var nFunds = val && typeof val === 'object' ? Object.keys(val).reduce(function(s, k){
+return s + (Array.isArray(val[k]) ? val[k].length : 0);
+}, 0) : 0;
+return '基金持仓 ' + nFunds + ' 只';
+}
 if (field === 'themeMode') return '外观：' + ({auto:'跟随系统', light:'浅色', dark:'深色', custom:'自定义'}[val] || val);
 if (field === 'customBg') return '自定义背景 ' + val;
 return String(val);
@@ -11085,7 +11121,7 @@ Object.keys(lSkipSet).forEach(function(k){ if (!rSkipSet[k]) summary.localOnlySk
 var localIsEmpty = !lAccs.length && !lTxs.length && !lDca.length && !lFix.length;
 var singleSettings = [
 ['budgets', '月度预算'], ['salary', '算薪设置'], ['payday', '发薪日'],
-['cycleMode', '统计周期'], ['surplusGoal', '结余目标'],
+['cycleMode', '统计周期'], ['surplusGoal', '结余目标'], ['fundHoldings', '基金持仓'],
 ['themeMode', '外观模式'], ['customBg', '自定义背景色']
 ];
 singleSettings.forEach(function(pair){
@@ -11225,7 +11261,7 @@ Array.isArray(localData.quickTemplates) ? localData.quickTemplates.map(normQuick
 Array.isArray(remoteData.quickTemplates) ? remoteData.quickTemplates.map(normQuick).filter(function(x){ return x.id; }) : [],
 function(q){ return q.id; });
 }
-['budgets', 'salary', 'payday', 'cycleMode', 'surplusGoal', 'themeMode', 'customBg'].forEach(function(f){
+['budgets', 'salary', 'payday', 'cycleMode', 'surplusGoal', 'fundHoldings', 'themeMode', 'customBg'].forEach(function(f){
 if (!(f in localData) && !(f in remoteData)) return;
 var conf = conflictByUid['setting:' + f];
 if (conf){
@@ -12855,3 +12891,648 @@ ok.dataset.reviewBlocked = pending || (!newly && !linked) ? 'true' : 'false';
 ok.disabled = ok.dataset.reviewBlocked === 'true';
 }
 };
+;
+var VAL_ENABLED_KEY = 'jz_valuation_enabled';
+var VAL_URL_KEY = 'jz_valuation_url';
+var VAL_HOLDINGS_KEY = 'jz_fund_holdings';
+var VAL_META_KEY = 'jz_valuation_meta';
+var _valSyncing = false;
+function isValuationEnabled(){
+return lsGet(VAL_ENABLED_KEY) === '1';
+}
+function getValuationUrl(){
+return String(lsGet(VAL_URL_KEY) || '').trim().replace(/\/+$/, '');
+}
+function validValuationUrl(raw){
+var s = String(raw || '').trim().replace(/\/+$/, '');
+if (!s) return '';
+if (/^https:\/\/[^\s/$.?#].[^\s]*$/i.test(s)) return s;
+if (/^http:\/\/(?:127\.0\.0\.1|localhost)(?::\d{1,5})?(?:\/[^\s]*)?$/i.test(s)) return s;
+return '';
+}
+function normalizeHoldingItem(item){
+if (!item || typeof item !== 'object') return null;
+var code = String(item.code || '').trim();
+if (!/^\d{6}$/.test(code)) return null;
+var shares = Number(item.shares);
+var lastNav = Number(item.lastNav);
+var cost = item.cost != null && item.cost !== '' ? Number(item.cost) : NaN;
+if (!Number.isFinite(shares) || shares <= 0 || shares > 1e12) return null;
+if (!Number.isFinite(lastNav) || lastNav <= 0 || lastNav > 1e6) return null;
+if (!Number.isFinite(cost) || cost < 0 || cost > 1e12){
+cost = +(shares * lastNav).toFixed(2);
+}
+var pct = item.changePct != null && item.changePct !== '' ? Number(item.changePct) : null;
+if (pct !== null && (!Number.isFinite(pct) || Math.abs(pct) > 100)) pct = null;
+var lastDate = typeof item.lastDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(item.lastDate)
+? item.lastDate : '';
+var id = typeof item.id === 'string' && item.id.trim()
+? item.id.trim().slice(0, 64)
+: ('fh_' + code + '_' + Math.random().toString(36).slice(2, 8));
+return {
+id: id,
+code: code,
+name: typeof item.name === 'string' ? item.name.trim().slice(0, 80) : '',
+shares: +shares.toFixed(4),
+cost: +cost.toFixed(2),
+lastNav: +lastNav.toFixed(4),
+lastDate: lastDate,
+changePct: pct === null ? null : +pct.toFixed(2)
+};
+}
+function normalizeFundHoldings(raw){
+var out = {};
+if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+Object.keys(raw).forEach(function(aid){
+if (!aid || typeof aid !== 'string' || !Array.isArray(raw[aid])) return;
+var list = raw[aid].map(normalizeHoldingItem).filter(Boolean).slice(0, 30);
+if (list.length) out[aid] = list;
+});
+return out;
+}
+function loadFundHoldings(){
+try {
+var raw = lsGet(VAL_HOLDINGS_KEY);
+if (!raw) return {};
+return normalizeFundHoldings(JSON.parse(raw));
+} catch(e){
+return {};
+}
+}
+function saveFundHoldings(map){
+var clean = normalizeFundHoldings(map);
+lsSet(VAL_HOLDINGS_KEY, Object.keys(clean).length ? JSON.stringify(clean) : null);
+return clean;
+}
+function getAccountHoldings(aid){
+if (!aid) return [];
+var map = loadFundHoldings();
+return map[aid] || [];
+}
+function hasAnyFundHoldings(){
+var map = loadFundHoldings();
+var activeIds = {};
+(typeof activeAccounts === 'function' ? activeAccounts() : []).forEach(function(a){
+activeIds[a.id] = 1;
+});
+return Object.keys(map).some(function(aid){
+return activeIds[aid] && map[aid] && map[aid].length > 0;
+});
+}
+function loadValuationMeta(){
+try {
+var raw = lsGet(VAL_META_KEY);
+if (!raw) return {};
+var parsed = JSON.parse(raw);
+return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+} catch(e){
+return {};
+}
+}
+function saveValuationMeta(meta){
+var clean = meta && typeof meta === 'object' && !Array.isArray(meta) ? meta : {};
+lsSet(VAL_META_KEY, Object.keys(clean).length ? JSON.stringify(clean) : null);
+}
+function removeAccountHoldings(aid){
+if (!aid) return;
+var map = loadFundHoldings();
+if (map[aid]){
+delete map[aid];
+saveFundHoldings(map);
+}
+var meta = loadValuationMeta();
+if (meta[aid]){
+delete meta[aid];
+saveValuationMeta(meta);
+}
+}
+function computeHoldingsSummary(list){
+var totalValue = 0, totalCost = 0, latestDate = '';
+(list || []).forEach(function(h){
+totalValue += h.shares * h.lastNav;
+totalCost += h.cost;
+if (h.lastDate && h.lastDate > latestDate) latestDate = h.lastDate;
+});
+totalValue = +totalValue.toFixed(2);
+totalCost = +totalCost.toFixed(2);
+var profit = +(totalValue - totalCost).toFixed(2);
+return {
+count: (list || []).length,
+totalValue: totalValue,
+totalCost: totalCost,
+profit: profit,
+latestDate: latestDate
+};
+}
+function renderAccountHoldingsUi(aid){
+if (!isValuationEnabled()) return {btn: '', sub: ''};
+var list = getAccountHoldings(aid);
+var sum = computeHoldingsSummary(list);
+var btnLabel = sum.count ? ('持仓 ' + sum.count) : '绑定基金';
+var btn = '<button type="button" class="acct-hold-btn' + (sum.count ? ' has-items' : '') +
+'" data-act="acct-holdings" data-id="' + esc(aid) + '">' + esc(btnLabel) + '</button>';
+if (!sum.count) return {btn: btn, sub: ''};
+if (typeof privacyOn !== 'undefined' && privacyOn){
+return {
+btn: btn,
+sub: '<div class="acct-hold-sub">含 ' + sum.count + ' 只基金 · 估值与盈亏已隐藏</div>'
+};
+}
+var pCls = sum.profit > 0.005 ? 'val-up' : (sum.profit < -0.005 ? 'val-down' : 'val-flat');
+var pSign = sum.profit > 0.005 ? '+' : (sum.profit < -0.005 ? '-' : '');
+var sub = '<div class="acct-hold-sub">' +
+'<span>' + sum.count + ' 只基金 · 估值 ' + money(sum.totalValue) + '</span>' +
+'<span class="' + pCls + '">' + pSign + money(Math.abs(sum.profit)) + '</span>' +
+(sum.latestDate ? '<span class="acct-hold-date">' + esc(sum.latestDate.slice(5)) + '</span>' : '') +
+'</div>';
+return {btn: btn, sub: sub};
+}
+function updateValuationRefreshBtn(){
+var btn = document.getElementById('ov-val-refresh');
+if (!btn) return;
+btn.hidden = !(isValuationEnabled() && hasAnyFundHoldings());
+}
+function setValStatus(text, isErr){
+var el = document.getElementById('val-status');
+if (!el) return;
+el.textContent = text || '';
+el.classList.toggle('val-err', !!isErr);
+}
+function renderValuationSettings(){
+var enabled = isValuationEnabled();
+var chk = document.getElementById('val-enabled');
+var body = document.getElementById('val-settings-body');
+var badge = document.getElementById('val-badge');
+var urlInput = document.getElementById('val-url');
+if (chk) chk.checked = enabled;
+if (body) body.hidden = !enabled;
+if (badge){
+badge.textContent = enabled ? (getValuationUrl() ? '已开启' : '待填接口') : '已关闭';
+badge.classList.toggle('is-on', enabled);
+}
+if (urlInput && document.activeElement !== urlInput){
+urlInput.value = getValuationUrl();
+}
+}
+function setValuationEnabled(on){
+lsSet(VAL_ENABLED_KEY, on ? '1' : null);
+renderValuationSettings();
+if (typeof renderOverview === 'function') renderOverview();
+updateValuationRefreshBtn();
+}
+async function fetchFundQuote(code, customBaseUrl, controller){
+var c = String(code || '').trim();
+if (!/^\d{6}$/.test(c)) throw new Error('请输入 6 位数字基金代码（如 016452）');
+var base = validValuationUrl(customBaseUrl != null ? customBaseUrl : getValuationUrl());
+if (!base) throw new Error('请先在「数据 → 涨跌估值」配置有效的行情代理地址');
+var ctrl = controller || (typeof AbortController !== 'undefined' ? new AbortController() : null);
+var timer = ctrl ? setTimeout(function(){ ctrl.abort(); }, 10000) : null;
+var res;
+try {
+res = await fetch(base + '/?type=fund&code=' + encodeURIComponent(c), {
+method: 'GET',
+cache: 'no-store',
+signal: ctrl ? ctrl.signal : undefined
+});
+} catch(e){
+if (ctrl && ctrl.signal && ctrl.signal.aborted) throw new Error('行情接口请求超时，请检查网络或代理地址');
+throw new Error('无法连接行情代理接口，请检查地址与网络');
+} finally {
+if (timer) clearTimeout(timer);
+}
+var data;
+try { data = await res.json(); }
+catch(e){ throw new Error('行情接口返回格式异常（HTTP ' + res.status + '）'); }
+if (!res.ok || !data || !data.ok){
+throw new Error((data && data.error) || ('查询失败（HTTP ' + res.status + '）'));
+}
+var nav = Number(data.nav);
+if (!Number.isFinite(nav) || nav <= 0) throw new Error('未获取到有效净值');
+return {
+code: c,
+name: typeof data.name === 'string' ? data.name.trim() : '',
+fundType: typeof data.fundType === 'string' ? data.fundType.trim() : '',
+date: typeof data.date === 'string' ? data.date : '',
+nav: +nav.toFixed(4),
+changePct: data.changePct != null && Number.isFinite(Number(data.changePct)) ? +Number(data.changePct).toFixed(2) : null
+};
+}
+async function testValuationConnection(){
+var urlInput = document.getElementById('val-url');
+var raw = urlInput ? urlInput.value.trim() : getValuationUrl();
+var base = validValuationUrl(raw);
+if (!base){
+setValStatus('请填写以 https:// 开头的 Worker 地址（本地测试支持 http://127.0.0.1）', true);
+return;
+}
+setValStatus('正在测试连接…', false);
+var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+var timer = ctrl ? setTimeout(function(){ ctrl.abort(); }, 8000) : null;
+try {
+var res = await fetch(base + '/?type=health', {
+method: 'GET',
+cache: 'no-store',
+signal: ctrl ? ctrl.signal : undefined
+});
+var data = await res.json();
+if (!res.ok || !data || !data.ok) throw new Error((data && data.error) || ('HTTP ' + res.status));
+setValStatus('连接成功，可正常拉取基金收盘净值。', false);
+} catch(e){
+setValStatus('连接失败：' + ((e && e.message) || '请检查地址是否部署成功'), true);
+} finally {
+if (timer) clearTimeout(timer);
+}
+}
+function saveValuationConfig(){
+var urlInput = document.getElementById('val-url');
+var raw = urlInput ? urlInput.value.trim() : '';
+if (!raw){
+lsSet(VAL_URL_KEY, null);
+renderValuationSettings();
+setValStatus('已清空行情代理地址。', false);
+return;
+}
+var base = validValuationUrl(raw);
+if (!base){
+setValStatus('地址格式无效，请以 https:// 开头（本地测试可用 http://127.0.0.1:端口）', true);
+return;
+}
+lsSet(VAL_URL_KEY, base);
+renderValuationSettings();
+setValStatus('已保存行情代理地址。', false);
+}
+async function syncAccountValuation(aid, opts){
+opts = opts || {};
+var a = typeof accountById === 'function' ? accountById(aid) : null;
+if (!a || a.archived) return {updated: false, checked: 0};
+var map = loadFundHoldings();
+var list = map[aid] || [];
+if (!list.length) return {updated: false, checked: 0};
+var prevSummary = computeHoldingsSummary(list);
+var meta = loadValuationMeta();
+var prevTotal = (meta[aid] && Number.isFinite(Number(meta[aid].lastTotalValue)))
+? Number(meta[aid].lastTotalValue)
+: prevSummary.totalValue;
+var quoteCache = {};
+var anyChanged = false;
+var latestDate = '';
+for (var i = 0; i < list.length; i++){
+var h = list[i];
+var q = quoteCache[h.code];
+if (!q){
+q = await fetchFundQuote(h.code);
+quoteCache[h.code] = q;
+}
+if (q.date && q.date > latestDate) latestDate = q.date;
+var isNewerDate = !!(q.date && (!h.lastDate || q.date > h.lastDate));
+var isSameDateNavChanged = !!(opts.force && q.date && h.lastDate === q.date && Math.abs(q.nav - h.lastNav) > 1e-6);
+if (isNewerDate || isSameDateNavChanged){
+h.lastNav = q.nav;
+h.lastDate = q.date || h.lastDate;
+h.changePct = q.changePct;
+if (q.name) h.name = q.name;
+anyChanged = true;
+} else if (q.name && !h.name){
+h.name = q.name;
+}
+}
+var nextSummary = computeHoldingsSummary(list);
+map[aid] = list;
+saveFundHoldings(map);
+if (!anyChanged){
+meta[aid] = {
+lastTotalValue: nextSummary.totalValue,
+lastSyncDate: latestDate || nextSummary.latestDate,
+lastCheckedDay: today()
+};
+saveValuationMeta(meta);
+return {updated: false, checked: list.length, latestDate: latestDate};
+}
+var bookBal = (typeof currentBalances === 'function' ? currentBalances()[aid] : 0) || 0;
+var cashGap = Math.max(0, +(bookBal - prevTotal).toFixed(2));
+var nextBal = +(cashGap + nextSummary.totalValue).toFixed(2);
+var revRes = {changed: false};
+if (Math.abs(nextBal - bookBal) >= 0.01){
+revRes = await api('/api/revalue', {
+method: 'POST',
+body: {
+account_id: aid,
+date: today(),
+value: nextBal
+}
+});
+}
+meta[aid] = {
+lastTotalValue: nextSummary.totalValue,
+lastSyncDate: latestDate || nextSummary.latestDate,
+lastCheckedDay: today()
+};
+saveValuationMeta(meta);
+return {
+updated: !!revRes.changed,
+checked: list.length,
+nextBal: nextBal,
+diff: +(nextBal - bookBal).toFixed(2),
+latestDate: latestDate
+};
+}
+async function syncAllValuations(opts){
+opts = opts || {};
+if (!isValuationEnabled()) return {updatedAccounts: 0, errors: []};
+if (!getValuationUrl()){
+if (!opts.silent) alert('请先在「数据 → 涨跌估值」填写 Cloudflare Worker 接口地址。');
+return {updatedAccounts: 0, errors: []};
+}
+if (_valSyncing) return {updatedAccounts: 0, errors: []};
+var map = loadFundHoldings();
+var active = typeof activeAccounts === 'function' ? activeAccounts() : [];
+var targets = active.filter(function(a){ return map[a.id] && map[a.id].length > 0; });
+if (!targets.length){
+if (!opts.silent) alert('当前没有绑定基金持仓的账户。');
+return {updatedAccounts: 0, errors: []};
+}
+var meta = loadValuationMeta();
+if (!opts.force){
+targets = targets.filter(function(a){
+return !(meta[a.id] && meta[a.id].lastCheckedDay === today());
+});
+if (!targets.length) return {updatedAccounts: 0, errors: []};
+}
+_valSyncing = true;
+var btn = document.getElementById('ov-val-refresh');
+var prevLabel = btn ? btn.textContent : '';
+if (btn){ btn.disabled = true; btn.textContent = '刷新中…'; }
+var updatedAccounts = 0;
+var errors = [];
+try {
+for (var i = 0; i < targets.length; i++){
+try {
+var r = await syncAccountValuation(targets[i].id, opts);
+if (r.updated) updatedAccounts++;
+} catch(e){
+errors.push(targets[i].name + '：' + ((e && e.message) || '拉取失败'));
+}
+}
+if (updatedAccounts > 0 && typeof reload === 'function'){
+await reload();
+} else if (typeof renderOverview === 'function'){
+renderOverview();
+}
+if (!opts.silent){
+if (errors.length){
+alert.error('部分账户刷新失败：\n' + errors.join('\n'));
+} else if (updatedAccounts > 0){
+alert('已按最新收盘净值更新 ' + updatedAccounts + ' 个账户余额。');
+} else {
+alert('所有绑定基金已是最新收盘净值，账户余额无需重复更新。');
+}
+}
+return {updatedAccounts: updatedAccounts, errors: errors};
+} finally {
+_valSyncing = false;
+if (btn){ btn.disabled = false; btn.textContent = prevLabel || '刷新估值'; }
+}
+}
+function openHoldingsModal(aid){
+if (!isValuationEnabled()) return;
+var a = typeof accountById === 'function' ? accountById(aid) : null;
+if (!a) return;
+var quoteState = null;
+function renderListHtml(){
+var list = getAccountHoldings(aid);
+var sum = computeHoldingsSummary(list);
+if (!list.length){
+return '<div class="fh-empty">还没有绑定基金，填下方基金代码和当前市值即可添加。</div>';
+}
+var headSummary = (typeof privacyOn !== 'undefined' && privacyOn)
+? ('共 ' + sum.count + ' 只基金 · 金额已隐藏')
+: ('共 ' + sum.count + ' 只基金 · 估算总市值 <b>' + money(sum.totalValue) + '</b>');
+var itemsHtml = list.map(function(h){
+var val = +(h.shares * h.lastNav).toFixed(2);
+var profit = +(val - h.cost).toFixed(2);
+var pCls = profit > 0.005 ? 'val-up' : (profit < -0.005 ? 'val-down' : 'val-flat');
+var pSign = profit > 0.005 ? '+' : (profit < -0.005 ? '-' : '');
+var metricHtml = (typeof privacyOn !== 'undefined' && privacyOn)
+? '<span class="muted small">市值与盈亏已隐藏</span>'
+: ('<strong>' + money(val) + '</strong>' +
+'<span class="fh-profit ' + pCls + '">' + pSign + money(Math.abs(profit)) + '</span>');
+var subMeta = (typeof privacyOn !== 'undefined' && privacyOn)
+? ('代码 ' + esc(h.code) + (h.lastDate ? ' · 净值日 ' + esc(h.lastDate) : ''))
+: ('代码 ' + esc(h.code) + ' · 净值 ' + h.lastNav.toFixed(4) +
+(h.lastDate ? ' (' + esc(h.lastDate.slice(5)) + ')' : '') +
+' · 约 ' + h.shares + ' 份');
+return '<div class="fh-item">' +
+'<div class="fh-item-main">' +
+'<div class="fh-item-title">' + esc(h.name || ('基金 ' + h.code)) + '</div>' +
+'<div class="fh-item-meta">' + subMeta + '</div>' +
+'</div>' +
+'<div class="fh-item-right">' +
+'<div class="fh-item-nums">' + metricHtml + '</div>' +
+'<button type="button" class="btn btn-sm btn-danger fh-del-btn" data-fh-del="' + esc(h.id) + '">解绑</button>' +
+'</div>' +
+'</div>';
+}).join('');
+return '<div class="fh-summary-bar">' + headSummary + '</div><div class="fh-list">' + itemsHtml + '</div>';
+}
+var body =
+'<div id="fh-list-wrap">' + renderListHtml() + '</div>' +
+'<div class="fh-add-card">' +
+'<div class="fh-add-title">添加基金持仓</div>' +
+'<div class="field">' +
+'<label for="fh-code">基金代码（6位数字）</label>' +
+'<div class="fh-code-row">' +
+'<input type="text" id="fh-code" inputmode="numeric" maxlength="6" placeholder="例如 016452" autocomplete="off">' +
+'<button type="button" class="btn btn-sm" id="fh-lookup">查询净值</button>' +
+'</div>' +
+'</div>' +
+'<div id="fh-quote-box" class="fh-quote-box" hidden></div>' +
+'<div class="fh-grid">' +
+'<div class="field"><label for="fh-value">当前持仓金额 / 市值 (¥)</label>' +
+'<input type="number" id="fh-value" step="0.01" min="0.01" inputmode="decimal" placeholder="例如 6000"></div>' +
+'<div class="field"><label for="fh-cost">投入本金（选填，¥）</label>' +
+'<input type="number" id="fh-cost" step="0.01" min="0" inputmode="decimal" placeholder="留空默认同市值"></div>' +
+'</div>' +
+'<div class="field" id="fh-manual-nav-wrap" hidden>' +
+'<label for="fh-manual-nav">最新单位净值（未配置代理时可手动填）</label>' +
+'<input type="number" id="fh-manual-nav" step="0.0001" min="0.0001" inputmode="decimal" placeholder="例如 2.0728">' +
+'</div>' +
+'<div id="fh-calc-hint" class="muted small"></div>' +
+'<div class="fh-add-actions">' +
+'<button type="button" class="btn btn-primary btn-sm" id="fh-add-btn">添加到此账户</button>' +
+'</div>' +
+'</div>';
+openModal('基金持仓 · ' + a.name, body, function(){ return true; }, '完成', true, 'btn');
+var listWrap = document.getElementById('fh-list-wrap');
+var codeEl = document.getElementById('fh-code');
+var lookupBtn = document.getElementById('fh-lookup');
+var quoteBox = document.getElementById('fh-quote-box');
+var valEl = document.getElementById('fh-value');
+var costEl = document.getElementById('fh-cost');
+var manualWrap = document.getElementById('fh-manual-nav-wrap');
+var manualNavEl = document.getElementById('fh-manual-nav');
+var hintEl = document.getElementById('fh-calc-hint');
+var addBtn = document.getElementById('fh-add-btn');
+if (!getValuationUrl() && manualWrap){
+manualWrap.hidden = false;
+}
+function updateCalcHint(){
+if (!hintEl) return;
+var mv = Number(valEl && valEl.value);
+var nav = quoteState ? quoteState.nav : Number(manualNavEl && manualNavEl.value);
+if (!Number.isFinite(mv) || mv <= 0 || !Number.isFinite(nav) || nav <= 0){
+hintEl.textContent = '';
+return;
+}
+if (typeof privacyOn !== 'undefined' && privacyOn){
+hintEl.textContent = '将按最新净值自动折算份额用于后续收盘估值。';
+return;
+}
+var shares = +(mv / nav).toFixed(4);
+hintEl.textContent = '将按净值 ' + nav.toFixed(4) + ' 自动折算约 ' + shares + ' 份，后续随收盘净值自动计算涨跌。';
+}
+function bindDeleteButtons(){
+if (!listWrap) return;
+listWrap.querySelectorAll('[data-fh-del]').forEach(function(btn){
+btn.addEventListener('click', function(){
+var delId = btn.getAttribute('data-fh-del');
+var map = loadFundHoldings();
+var next = (map[aid] || []).filter(function(item){ return item.id !== delId; });
+if (next.length) map[aid] = next;
+else delete map[aid];
+saveFundHoldings(map);
+var meta = loadValuationMeta();
+if (next.length){
+meta[aid] = Object.assign({}, meta[aid], {lastTotalValue: computeHoldingsSummary(next).totalValue});
+} else {
+delete meta[aid];
+}
+saveValuationMeta(meta);
+listWrap.innerHTML = renderListHtml();
+bindDeleteButtons();
+if (typeof renderOverview === 'function') renderOverview();
+updateValuationRefreshBtn();
+});
+});
+}
+bindDeleteButtons();
+async function doLookup(){
+var code = codeEl ? codeEl.value.trim() : '';
+if (!/^\d{6}$/.test(code)){
+if (quoteBox){
+quoteBox.hidden = false;
+quoteBox.className = 'fh-quote-box is-err';
+quoteBox.textContent = '请输入 6 位数字基金代码（例如 016452）。';
+}
+return;
+}
+if (!getValuationUrl()){
+if (manualWrap) manualWrap.hidden = false;
+if (quoteBox){
+quoteBox.hidden = false;
+quoteBox.className = 'fh-quote-box is-err';
+quoteBox.textContent = '未配置行情代理地址：可先在「数据 → 涨跌估值」填写，或直接在下方手动填最新净值。';
+}
+return;
+}
+if (lookupBtn){ lookupBtn.disabled = true; lookupBtn.textContent = '查询中…'; }
+try {
+var q = await fetchFundQuote(code);
+quoteState = q;
+if (manualNavEl) manualNavEl.value = String(q.nav);
+if (quoteBox){
+quoteBox.hidden = false;
+quoteBox.className = 'fh-quote-box is-ok';
+var navInfo = (typeof privacyOn !== 'undefined' && privacyOn)
+? ('净值日 ' + (q.date || '未知'))
+: ('最新净值 ' + q.nav.toFixed(4) + (q.date ? ' (' + q.date + ')' : '') +
+(q.changePct !== null ? ' · 日涨跌 ' + (q.changePct > 0 ? '+' : '') + q.changePct + '%' : ''));
+quoteBox.innerHTML = '<strong>' + esc(q.name || ('基金 ' + q.code)) + '</strong>' +
+(q.fundType ? '<span class="fh-type">' + esc(q.fundType) + '</span>' : '') +
+'<div class="small muted">' + esc(navInfo) + '</div>';
+}
+updateCalcHint();
+} catch(e){
+quoteState = null;
+if (manualWrap) manualWrap.hidden = false;
+if (quoteBox){
+quoteBox.hidden = false;
+quoteBox.className = 'fh-quote-box is-err';
+quoteBox.textContent = (e && e.message) || '查询失败，请稍后重试。';
+}
+} finally {
+if (lookupBtn){ lookupBtn.disabled = false; lookupBtn.textContent = '查询净值'; }
+}
+}
+if (lookupBtn) lookupBtn.addEventListener('click', doLookup);
+if (codeEl){
+codeEl.addEventListener('input', function(){
+quoteState = null;
+if (/^\d{6}$/.test(codeEl.value.trim()) && getValuationUrl()) doLookup();
+});
+}
+if (valEl) valEl.addEventListener('input', updateCalcHint);
+if (manualNavEl) manualNavEl.addEventListener('input', updateCalcHint);
+if (addBtn){
+addBtn.addEventListener('click', async function(){
+var code = codeEl ? codeEl.value.trim() : '';
+if (!/^\d{6}$/.test(code)){ alert('请输入 6 位数字基金代码'); return; }
+var mv = Number(valEl && valEl.value);
+if (!Number.isFinite(mv) || mv <= 0){ alert('请输入有效的当前持仓金额（市值）'); return; }
+var rawCost = costEl ? String(costEl.value).trim() : '';
+var cost = rawCost === '' ? mv : Number(rawCost);
+if (!Number.isFinite(cost) || cost < 0){ alert('投入本金格式无效'); return; }
+if (!quoteState && getValuationUrl()){
+await doLookup();
+}
+var nav = quoteState ? quoteState.nav : Number(manualNavEl && manualNavEl.value);
+if (!Number.isFinite(nav) || nav <= 0){
+alert('请先查询最新净值，或手动填写单位净值');
+return;
+}
+var shares = +(mv / nav).toFixed(4);
+var item = normalizeHoldingItem({
+id: 'fh_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6),
+code: code,
+name: quoteState ? quoteState.name : '',
+shares: shares,
+cost: cost,
+lastNav: nav,
+lastDate: quoteState && quoteState.date ? quoteState.date : today(),
+changePct: quoteState ? quoteState.changePct : null
+});
+if (!item){ alert('持仓参数无效，请核对后重试'); return; }
+var map = loadFundHoldings();
+var list = (map[aid] || []).slice();
+list.push(item);
+map[aid] = list;
+saveFundHoldings(map);
+var meta = loadValuationMeta();
+meta[aid] = Object.assign({}, meta[aid], {
+lastTotalValue: computeHoldingsSummary(list).totalValue,
+lastSyncDate: item.lastDate
+});
+saveValuationMeta(meta);
+quoteState = null;
+if (codeEl) codeEl.value = '';
+if (valEl) valEl.value = '';
+if (costEl) costEl.value = '';
+if (quoteBox) quoteBox.hidden = true;
+if (hintEl) hintEl.textContent = '';
+listWrap.innerHTML = renderListHtml();
+bindDeleteButtons();
+if (typeof renderOverview === 'function') renderOverview();
+updateValuationRefreshBtn();
+});
+}
+}
+function initValuationUi(){
+renderValuationSettings();
+updateValuationRefreshBtn();
+var chk = document.getElementById('val-enabled');
+if (chk && !chk.dataset.boundVal){
+chk.dataset.boundVal = '1';
+chk.addEventListener('change', function(){
+setValuationEnabled(chk.checked);
+});
+}
+}
