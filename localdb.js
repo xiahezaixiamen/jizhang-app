@@ -22,7 +22,11 @@
   var PARENT_TYPES = { deposit: 1, bank: 1 };
   var WEALTH_TYPE = 'bankwealth';
   var TX_TYPES = { expense: 1, income: 1, transfer: 1, adjust: 1 };
-  var FIXED_CATS = { '餐饮': 1, '交通': 1, '购物': 1, '居住': 1, '娱乐': 1, '医疗': 1, '教育': 1, '通讯': 1, '人情': 1, '其他': 1 };
+  var FIXED_CATS = {
+    '餐饮': 1, '买菜食材': 1, '交通': 1, '爱车养车': 1, '购物': 1, '日用百货': 1, '服饰美妆': 1,
+    '居住': 1, '生活缴费': 1, '通讯': 1, '娱乐': 1, '订阅会员': 1, '运动健身': 1, '旅游住宿': 1,
+    '医疗': 1, '教育': 1, '宠物': 1, '母婴育儿': 1, '人情': 1, '保险': 1, '手续费': 1, '其他': 1
+  };
   var RULE_CYCLES = { daily: 1, weekday: 1, weekly: 1, monthly: 1, quarterly: 1, yearly: 1 };
   var MAX_DAYS = 20000;
 
