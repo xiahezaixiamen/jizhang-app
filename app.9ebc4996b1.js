@@ -4242,6 +4242,9 @@ return c.size;
 CHANGELOG 第一条的 v 必须等于当前版本（release.py 会校验），
 所以「版本号」和「这次改了什么」永远不会对不上；只写用户看得懂的改动。 */
 var CHANGELOG = [
+{v:'192', date:'2026-12-11', items:[
+'快捷记账导入的账单缺少可识别的日期时，默认填今天'
+]},
 {v:'191', date:'2026-12-10', items:[
 '剪贴板记账默认使用「分期」账户，仍可在保存前换账户；没有可用的同名账户时沿用快速记账默认账户',
 '快速记一笔里直接显示输入金额和算式结果，方便保存前核对',
@@ -12087,10 +12090,13 @@ setSelectIf(category, draft.category || '其他');
 var installmentAccounts = accounts.filter(function(a){ return a.name.trim() === '分期'; });
 if (installmentAccounts.length === 1) account.value = installmentAccounts[0].id;
 if (draft.date !== undefined){
+note.value = draft.note;
+if (draft.date){
 date.value = draft.date;
 delete date.dataset.autoDate;
-note.value = draft.note;
-if (!draft.date) date.closest('details').open = true;
+} else {
+date.closest('details').open = true;
+}
 }
 refresh();
 status.hidden = false;
