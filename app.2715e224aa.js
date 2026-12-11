@@ -4305,6 +4305,10 @@ return c.size;
 CHANGELOG 第一条的 v 必须等于当前版本（release.py 会校验），
 所以「版本号」和「这次改了什么」永远不会对不上；只写用户看得懂的改动。 */
 var CHANGELOG = [
+{v:'198', date:'2026-12-11', items:[
+'开启「涨跌估值」后，在概览账户卡片下方新增独立的「基金持仓」分析面板，集中展示总市值、投入、盈亏、占比条与明细',
+'精简账户行显示（移除行内估值摘要），并清理了涨跌估值相关输入框中的示例占位文字'
+]},
 {v:'197', date:'2026-12-11', items:[
 '数据页新增「涨跌估值」开关（默认关闭），开启后可在账户行绑定基金代码与当前持仓金额',
 '支持按最新收盘净值自动或手动校准账户余额，不影响历史收支流水，隐私模式下自动隐藏估值与盈亏'
@@ -13027,30 +13031,130 @@ latestDate: latestDate
 function renderAccountHoldingsUi(aid){
 if (!isValuationEnabled()) return {btn: '', sub: ''};
 var list = getAccountHoldings(aid);
-var sum = computeHoldingsSummary(list);
-var btnLabel = sum.count ? ('持仓 ' + sum.count) : '绑定基金';
-var btn = '<button type="button" class="acct-hold-btn' + (sum.count ? ' has-items' : '') +
+var count = list.length;
+var btnLabel = count ? ('持仓 ' + count) : '绑定基金';
+var btn = '<button type="button" class="acct-hold-btn' + (count ? ' has-items' : '') +
 '" data-act="acct-holdings" data-id="' + esc(aid) + '">' + esc(btnLabel) + '</button>';
-if (!sum.count) return {btn: btn, sub: ''};
-if (typeof privacyOn !== 'undefined' && privacyOn){
-return {
-btn: btn,
-sub: '<div class="acct-hold-sub">含 ' + sum.count + ' 只基金 · 估值与盈亏已隐藏</div>'
-};
+return {btn: btn, sub: ''};
 }
-var pCls = sum.profit > 0.005 ? 'val-up' : (sum.profit < -0.005 ? 'val-down' : 'val-flat');
-var pSign = sum.profit > 0.005 ? '+' : (sum.profit < -0.005 ? '-' : '');
-var sub = '<div class="acct-hold-sub">' +
-'<span>' + sum.count + ' 只基金 · 估值 ' + money(sum.totalValue) + '</span>' +
-'<span class="' + pCls + '">' + pSign + money(Math.abs(sum.profit)) + '</span>' +
-(sum.latestDate ? '<span class="acct-hold-date">' + esc(sum.latestDate.slice(5)) + '</span>' : '') +
+var FP_BAR_COLORS = ['#0066cc', '#34c759', '#ff9500', '#af52de', '#ff2d55', '#5ac8fa'];
+function renderFundAnalysisPanel(){
+var panel = document.getElementById('ov-fund-panel');
+if (!panel) return;
+if (!isValuationEnabled()){
+panel.hidden = true;
+panel.innerHTML = '';
+return;
+}
+panel.hidden = false;
+var active = typeof activeAccounts === 'function' ? activeAccounts() : [];
+var map = loadFundHoldings();
+var items = [];
+active.forEach(function(a){
+var list = map[a.id] || [];
+list.forEach(function(h){
+var val = +(h.shares * h.lastNav).toFixed(2);
+var profit = +(val - h.cost).toFixed(2);
+var pct = h.cost > 0 ? +((profit / h.cost) * 100).toFixed(2) : 0;
+items.push({
+aid: a.id,
+acctName: a.name,
+code: h.code,
+name: h.name || ('基金 ' + h.code),
+shares: h.shares,
+cost: h.cost,
+lastNav: h.lastNav,
+lastDate: h.lastDate,
+changePct: h.changePct,
+value: val,
+profit: profit,
+profitPct: pct
+});
+});
+});
+if (!items.length){
+panel.innerHTML =
+'<div class="card-head"><h3>基金持仓</h3><span class="spacer"></span></div>' +
+'<div class="fh-empty">点击上方账户行的「绑定基金」添加持仓后，这里会汇总展示总市值、盈亏与占比。</div>';
+return;
+}
+var isPriv = typeof privacyOn !== 'undefined' && privacyOn;
+var totalValue = 0, totalCost = 0, latestDate = '';
+items.forEach(function(it){
+totalValue += it.value;
+totalCost += it.cost;
+if (it.lastDate && it.lastDate > latestDate) latestDate = it.lastDate;
+});
+totalValue = +totalValue.toFixed(2);
+totalCost = +totalCost.toFixed(2);
+var totalProfit = +(totalValue - totalCost).toFixed(2);
+var totalPct = totalCost > 0 ? +((totalProfit / totalCost) * 100).toFixed(2) : 0;
+items.sort(function(x, y){
+if (isPriv) return x.code < y.code ? -1 : (x.code > y.code ? 1 : 0);
+return y.value - x.value;
+});
+var pCls = isPriv ? '' : (totalProfit > 0.005 ? ' val-up' : (totalProfit < -0.005 ? ' val-down' : ' val-flat'));
+var pSign = totalProfit > 0.005 ? '+' : (totalProfit < -0.005 ? '-' : '');
+var pctText = (totalProfit > 0.005 ? '+' : '') + totalPct.toFixed(2) + '%';
+var kpiHtml = '<div class="fp-kpis">' +
+'<div class="fp-kpi"><span class="fp-kpi-lab">持仓总市值</span><b class="fp-kpi-val">' +
+(isPriv ? '••••' : money(totalValue)) + '</b></div>' +
+'<div class="fp-kpi"><span class="fp-kpi-lab">累计投入</span><b class="fp-kpi-val">' +
+(isPriv ? '••••' : money(totalCost)) + '</b></div>' +
+'<div class="fp-kpi"><span class="fp-kpi-lab">累计盈亏</span><b class="fp-kpi-val' + pCls + '">' +
+(isPriv ? '••••' : (pSign + money(Math.abs(totalProfit)))) + '</b>' +
+(isPriv ? '' : '<span class="fp-kpi-sub' + pCls + '">' + pctText + '</span>') +
+'</div>' +
 '</div>';
-return {btn: btn, sub: sub};
+var barHtml = '';
+if (!isPriv && totalValue > 0){
+barHtml = '<div class="fp-bar" aria-label="各基金市值占比">' + items.map(function(it, idx){
+var w = Math.max(2, +((it.value / totalValue) * 100).toFixed(2));
+var c = FP_BAR_COLORS[idx % FP_BAR_COLORS.length];
+return '<span class="fp-bar-seg" style="width:' + w + '%;background:' + c + '" title="' + esc(it.name) + '"></span>';
+}).join('') + '</div>';
+}
+var listHtml = '<div class="fp-list">' + items.map(function(it, idx){
+var dotColor = isPriv ? 'var(--faint)' : FP_BAR_COLORS[idx % FP_BAR_COLORS.length];
+var rowCls = it.profit > 0.005 ? 'val-up' : (it.profit < -0.005 ? 'val-down' : 'val-flat');
+var rowSign = it.profit > 0.005 ? '+' : (it.profit < -0.005 ? '-' : '');
+var shareRatio = totalValue > 0 ? ((it.value / totalValue) * 100).toFixed(1) + '%' : '';
+var dayStr = '';
+if (!isPriv && it.changePct !== null){
+var dCls = it.changePct > 0 ? 'val-up' : (it.changePct < 0 ? 'val-down' : 'val-flat');
+dayStr = ' · <span class="' + dCls + '">日 ' + (it.changePct > 0 ? '+' : '') + it.changePct.toFixed(2) + '%</span>';
+}
+var metaLine = isPriv
+? ('<span>' + esc(it.code) + ' · ' + esc(it.acctName) + (it.lastDate ? ' · ' + esc(it.lastDate.slice(5)) : '') + '</span>')
+: ('<span>' + esc(it.code) + ' · ' + esc(it.acctName) + ' · 占比 ' + shareRatio + dayStr + '</span>');
+var rightCol = isPriv
+? '<div class="fp-row-right"><span class="muted small">已隐藏</span></div>'
+: ('<div class="fp-row-right"><b>' + money(it.value) + '</b>' +
+'<span class="fp-row-profit ' + rowCls + '">' + rowSign + money(Math.abs(it.profit)) +
+' (' + (it.profit > 0.005 ? '+' : '') + it.profitPct.toFixed(2) + '%)</span></div>');
+return '<div class="fp-row" role="button" tabindex="0" data-act="acct-holdings" data-id="' + esc(it.aid) + '">' +
+'<span class="fp-dot" style="background:' + dotColor + '" aria-hidden="true"></span>' +
+'<div class="fp-row-main">' +
+'<div class="fp-row-title">' + esc(it.name) + '</div>' +
+'<div class="fp-row-meta">' + metaLine + '</div>' +
+'</div>' +
+rightCol +
+'</div>';
+}).join('') + '</div>';
+panel.innerHTML =
+'<div class="card-head">' +
+'<h3>基金持仓</h3>' +
+'<span class="val-badge is-on">' + items.length + ' 只</span>' +
+(latestDate ? '<span class="muted small">净值 ' + esc(latestDate.slice(5)) + '</span>' : '') +
+'<span class="spacer"></span>' +
+'<button class="btn btn-sm" type="button" data-act="val-refresh-all">刷新估值</button>' +
+'</div>' +
+kpiHtml + barHtml + listHtml;
 }
 function updateValuationRefreshBtn(){
 var btn = document.getElementById('ov-val-refresh');
-if (!btn) return;
-btn.hidden = !(isValuationEnabled() && hasAnyFundHoldings());
+if (btn) btn.hidden = !(isValuationEnabled() && hasAnyFundHoldings());
+renderFundAnalysisPanel();
 }
 function setValStatus(text, isErr){
 var el = document.getElementById('val-status');
@@ -13341,20 +13445,20 @@ var body =
 '<div class="field">' +
 '<label for="fh-code">基金代码（6位数字）</label>' +
 '<div class="fh-code-row">' +
-'<input type="text" id="fh-code" inputmode="numeric" maxlength="6" placeholder="例如 016452" autocomplete="off">' +
+'<input type="text" id="fh-code" inputmode="numeric" maxlength="6" autocomplete="off">' +
 '<button type="button" class="btn btn-sm" id="fh-lookup">查询净值</button>' +
 '</div>' +
 '</div>' +
 '<div id="fh-quote-box" class="fh-quote-box" hidden></div>' +
 '<div class="fh-grid">' +
 '<div class="field"><label for="fh-value">当前持仓金额 / 市值 (¥)</label>' +
-'<input type="number" id="fh-value" step="0.01" min="0.01" inputmode="decimal" placeholder="例如 6000"></div>' +
+'<input type="number" id="fh-value" step="0.01" min="0.01" inputmode="decimal"></div>' +
 '<div class="field"><label for="fh-cost">投入本金（选填，¥）</label>' +
-'<input type="number" id="fh-cost" step="0.01" min="0" inputmode="decimal" placeholder="留空默认同市值"></div>' +
+'<input type="number" id="fh-cost" step="0.01" min="0" inputmode="decimal"></div>' +
 '</div>' +
 '<div class="field" id="fh-manual-nav-wrap" hidden>' +
 '<label for="fh-manual-nav">最新单位净值（未配置代理时可手动填）</label>' +
-'<input type="number" id="fh-manual-nav" step="0.0001" min="0.0001" inputmode="decimal" placeholder="例如 2.0728">' +
+'<input type="number" id="fh-manual-nav" step="0.0001" min="0.0001" inputmode="decimal">' +
 '</div>' +
 '<div id="fh-calc-hint" class="muted small"></div>' +
 '<div class="fh-add-actions">' +
