@@ -4305,6 +4305,9 @@ return c.size;
 CHANGELOG 第一条的 v 必须等于当前版本（release.py 会校验），
 所以「版本号」和「这次改了什么」永远不会对不上；只写用户看得懂的改动。 */
 var CHANGELOG = [
+{v:'200', date:'2026-12-11', items:[
+'优化界面交互细节'
+]},
 {v:'199', date:'2026-12-11', items:[
 '优化页面折叠展示与交互体验'
 ]},
@@ -13466,12 +13469,18 @@ var subMeta = (typeof privacyOn !== 'undefined' && privacyOn)
 : ('代码 ' + esc(h.code) + ' · 净值 ' + h.lastNav.toFixed(4) +
 (h.lastDate ? ' (' + esc(h.lastDate.slice(5)) + ')' : '') +
 ' · 约 ' + h.shares + ' 份');
-var dcaVal = h.dcaAmount > 0 ? String(h.dcaAmount) : '';
+var hasDca = h.dcaAmount > 0;
+var dcaVal = hasDca ? String(h.dcaAmount) : '';
 return '<div class="fh-item">' +
 '<div class="fh-item-main">' +
+'<div class="fh-item-title-row">' +
 '<div class="fh-item-title">' + esc(h.name || ('基金 ' + h.code)) + '</div>' +
+'<button type="button" class="fh-dca-pill' + (hasDca ? ' is-on' : '') + '" data-fh-dca-toggle="' + esc(h.id) + '" aria-pressed="' + (hasDca ? 'true' : 'false') + '">' +
+(hasDca ? '定投中' : '定投') +
+'</button>' +
+'</div>' +
 '<div class="fh-item-meta">' + subMeta + '</div>' +
-'<label class="fh-dca-row"><span>工作日定投(¥)</span>' +
+'<label class="fh-dca-row" data-fh-dca-wrap="' + esc(h.id) + '"' + (hasDca ? '' : ' hidden') + '><span>每工作日(¥)</span>' +
 '<input type="number" class="fh-dca-input" step="0.01" min="0" inputmode="decimal" data-fh-dca="' + esc(h.id) + '" value="' + esc(dcaVal) + '">' +
 '</label>' +
 '</div>' +
@@ -13501,7 +13510,8 @@ var body =
 '<div class="field"><label for="fh-cost">投入本金（选填，¥）</label>' +
 '<input type="number" id="fh-cost" step="0.01" min="0" inputmode="decimal"></div>' +
 '</div>' +
-'<div class="field"><label for="fh-dca">工作日定投金额（选填，¥）</label>' +
+'<label class="fh-dca-toggle-add" for="fh-dca-on"><input type="checkbox" id="fh-dca-on"> 设为工作日定投</label>' +
+'<div class="field" id="fh-dca-field" hidden><label for="fh-dca">每工作日定投金额 (¥)</label>' +
 '<input type="number" id="fh-dca" step="0.01" min="0" inputmode="decimal"></div>' +
 '<div class="field" id="fh-manual-nav-wrap" hidden>' +
 '<label for="fh-manual-nav">最新单位净值（未配置代理时可手动填）</label>' +
@@ -13519,8 +13529,17 @@ var lookupBtn = document.getElementById('fh-lookup');
 var quoteBox = document.getElementById('fh-quote-box');
 var valEl = document.getElementById('fh-value');
 var costEl = document.getElementById('fh-cost');
+var dcaOnEl = document.getElementById('fh-dca-on');
+var dcaFieldEl = document.getElementById('fh-dca-field');
 var dcaEl = document.getElementById('fh-dca');
 var manualWrap = document.getElementById('fh-manual-nav-wrap');
+if (dcaOnEl && dcaFieldEl){
+dcaOnEl.addEventListener('change', function(){
+dcaFieldEl.hidden = !dcaOnEl.checked;
+if (!dcaOnEl.checked && dcaEl) dcaEl.value = '';
+if (dcaOnEl.checked && dcaEl) dcaEl.focus();
+});
+}
 var manualNavEl = document.getElementById('fh-manual-nav');
 var hintEl = document.getElementById('fh-calc-hint');
 var addBtn = document.getElementById('fh-add-btn');
@@ -13563,6 +13582,29 @@ listWrap.innerHTML = renderListHtml();
 bindListControls();
 if (typeof renderOverview === 'function') renderOverview();
 updateValuationRefreshBtn();
+});
+});
+listWrap.querySelectorAll('[data-fh-dca-toggle]').forEach(function(btn){
+btn.addEventListener('click', function(){
+var hid = btn.getAttribute('data-fh-dca-toggle');
+var wrap = listWrap.querySelector('[data-fh-dca-wrap="' + hid + '"]');
+var inp = listWrap.querySelector('[data-fh-dca="' + hid + '"]');
+var turningOn = !btn.classList.contains('is-on');
+btn.classList.toggle('is-on', turningOn);
+btn.setAttribute('aria-pressed', turningOn ? 'true' : 'false');
+btn.textContent = turningOn ? '定投中' : '定投';
+if (wrap) wrap.hidden = !turningOn;
+if (turningOn){
+if (inp) inp.focus();
+} else {
+if (inp) inp.value = '';
+var map = loadFundHoldings();
+map[aid] = (map[aid] || []).map(function(item){
+if (item.id === hid) item.dcaAmount = 0;
+return item;
+});
+saveFundHoldings(map);
+}
 });
 });
 listWrap.querySelectorAll('[data-fh-dca]').forEach(function(inp){
@@ -13648,7 +13690,7 @@ if (!Number.isFinite(mv) || mv <= 0){ alert('请输入有效的当前持仓金�
 var rawCost = costEl ? String(costEl.value).trim() : '';
 var cost = rawCost === '' ? mv : Number(rawCost);
 if (!Number.isFinite(cost) || cost < 0){ alert('投入本金格式无效'); return; }
-var rawDca = dcaEl ? String(dcaEl.value).trim() : '';
+var rawDca = (dcaOnEl && dcaOnEl.checked && dcaEl) ? String(dcaEl.value).trim() : '';
 var dcaAmt = rawDca === '' ? 0 : Number(rawDca);
 if (!Number.isFinite(dcaAmt) || dcaAmt < 0){ alert('工作日定投金额格式无效'); return; }
 if (!quoteState && getValuationUrl()){
@@ -13688,6 +13730,8 @@ if (codeEl) codeEl.value = '';
 if (valEl) valEl.value = '';
 if (costEl) costEl.value = '';
 if (dcaEl) dcaEl.value = '';
+if (dcaOnEl) dcaOnEl.checked = false;
+if (dcaFieldEl) dcaFieldEl.hidden = true;
 if (quoteBox) quoteBox.hidden = true;
 if (hintEl) hintEl.textContent = '';
 listWrap.innerHTML = renderListHtml();
