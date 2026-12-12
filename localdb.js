@@ -47,7 +47,6 @@
     var d = new Date(n * 86400000);
     return ymd(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate());
   }
-  function weekdayOf(n) { return new Date(n * 86400000).getUTCDay(); }
 
   function clip(v, n) { return String(v == null ? '' : v).trim().slice(0, n); }
 
@@ -66,9 +65,10 @@
     var a = Number(v);
     if (!isFinite(a)) throw new Error('金额必须是数字');
     if (Math.abs(a) > MAX_AMOUNT) throw new Error('金额超出允许范围');
+    if (!validMoney(a)) throw new Error('金额最多保留两位小数');
     if (!allowNegative && a <= 0) throw new Error('金额必须大于 0');
-    if (allowNegative && Math.abs(a) < 0.005) throw new Error('差额过小，无需调整');
-    return Math.round(a * 100) / 100;
+    if (allowNegative && a === 0) throw new Error('差额过小，无需调整');
+    return a;
   }
 
   function newId() {
@@ -133,9 +133,9 @@
   var LEDGER_STORES = STORES.filter(function(name){ return name !== 'meta'; });
 
   /* 合并预览和最终覆盖使用相同顺序的原始记录，旧版本页面的写入也能识别。 */
-  function readLedgerRows(tx, done){
-    var rows = [], remaining = LEDGER_STORES.length;
-    LEDGER_STORES.forEach(function(name, i){
+  function readLedgerRows(tx, names, done){
+    var rows = [], remaining = names.length;
+    names.forEach(function(name, i){
       var req = tx.objectStore(name).getAll();
       req.onsuccess = function(){
         rows[i] = req.result;
@@ -144,23 +144,56 @@
     });
   }
 
-  function loadLedgerRows(){
+  function loadLedgerRows(names){
+    names = names || LEDGER_STORES;
     return ready().then(function(){
       return new Promise(function(resolve, reject){
-        var tx = db.transaction(LEDGER_STORES, 'readonly');
+        var tx = db.transaction(names.concat('meta'), 'readonly');
+        var rev = tx.objectStore('meta').get('revision');
         tx.onabort = function(){ reject(tx.error || new Error('读取账本失败')); };
-        readLedgerRows(tx, resolve);
+        readLedgerRows(tx, names, function(rows){
+          rows.revision = rev.result && rev.result.value || '';
+          resolve(rows);
+        });
       });
     });
   }
 
-  function write(ops, expectedBase) {
+  /* 版本标记与数据一起提交，事务中止时也一起回滚。 */
+  function ledgerWrite(names){
+    var tx = db.transaction(names.concat('meta'), 'readwrite');
+    var meta = tx.objectStore('meta');
+    tx.previous = meta.get('revision');
+    tx.revision = newId();
+    tx.previous.onsuccess = function(){
+      if (tx.previous.result) seq = Math.max(seq, tx.previous.result.seq || 0);
+      meta.put({k:'revision', value:tx.revision, seq:seq});
+    };
+    return tx;
+  }
+
+  /* 比对实际参与计算的表，兼容仍在运行的旧页面。 */
+  function updateRows(names, prepare, retries){
+    return loadLedgerRows(names).then(function(rows){
+      var base = JSON.stringify(rows);
+      return prepare(rows, function(ops){ return write(ops, base, names); });
+    }).catch(function(err){
+      if (retries && err.code === 'STALE_MERGE') return updateRows(names, prepare, retries - 1);
+      throw err;
+    });
+  }
+
+  function write(ops, expectedBase, checked) {
     return ready().then(function () {
       return new Promise(function (resolve, reject) {
         var touched = {};
         ops.forEach(function (op) { touched[op.store] = 1; });
         var names = Object.keys(touched);
-        var t = db.transaction(names, 'readwrite');
+        if (expectedBase !== undefined){
+          checked = checked || LEDGER_STORES;
+          names = Array.from(new Set(names.concat(checked)));
+        }
+        var t = ledgerWrite(names);
         var last = null, failure;
         function applyOps(){
           try {
@@ -174,9 +207,9 @@
           } catch(e){ failure = e; t.abort(); }
         }
         if (expectedBase === undefined) applyOps();
-        else readLedgerRows(t, function(rows){
+        else readLedgerRows(t, checked, function(rows){
           if (JSON.stringify(rows) === expectedBase) { applyOps(); return; }
-          failure = new Error('本机账本已变化，请重新确认合并预览');
+          failure = new Error('本机账本已变化，请刷新后重新确认');
           failure.code = 'STALE_MERGE';
           t.abort();
         });
@@ -227,8 +260,6 @@
     var anchor = dayNum(versions[0].effectiveFrom);
     var windowStart = Math.max(anchor, end - MAX_DAYS);
     if (!isFinite(anchor) || !isFinite(windowStart) || !isFinite(end) || anchor > end || windowStart > end) return;
-    var anchorDate = new Date(anchor * 86400000);
-    var anchorY = anchorDate.getUTCFullYear(), anchorM = anchorDate.getUTCMonth(), anchorD = anchorDate.getUTCDate();
     var starts = versions.map(function (v) { return versionStart(v.effectiveFrom, windowStart, end + 1); });
     starts.push(end + 1);
     versions.forEach(function (cfg, i) {
@@ -245,60 +276,7 @@
         var item = build(cfg, numDay(day));
         if (item) out.push(item);
       }
-      var cyc = normCycle(cfg);
-      if (cyc === 'weekly') {
-        var rem = ((first - anchor) % 7 + 7) % 7;
-        var due = rem === 0 ? first : first + (7 - rem);
-        while (due < stop) {
-          append(due);
-          due += 7;
-        }
-      } else if (cyc === 'monthly') {
-        var dayOfMonth = (+cfg.monthlyDay || 0) || anchorD;
-        while (first < stop) {
-          var day = new Date(first * 86400000);
-          var monthStart = first - day.getUTCDate() + 1;
-          var nextMonth = Date.UTC(day.getUTCFullYear(), day.getUTCMonth() + 1, 1) / 86400000;
-          var dueM = Math.min(monthStart + dayOfMonth - 1, nextMonth - 1);
-          if (first <= dueM && dueM < stop) append(dueM);
-          first = nextMonth;
-        }
-      } else if (cyc === 'quarterly') {
-        var qDay = (+cfg.monthlyDay || 0) || anchorD;
-        var anchorM0 = anchorY * 12 + anchorM;
-        var firstD = new Date(first * 86400000);
-        var firstM0 = firstD.getUTCFullYear() * 12 + firstD.getUTCMonth();
-        var k = Math.max(0, Math.floor((firstM0 - anchorM0) / 3) * 3);
-        while (true) {
-          var m0 = anchorM0 + k, y = Math.floor(m0 / 12), m = m0 % 12;
-          var ms = Date.UTC(y, m, 1) / 86400000;
-          if (ms >= stop) break;
-          var dim = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
-          var dueQ = ms + Math.min(qDay, dim) - 1;
-          if (first <= dueQ && dueQ < stop) append(dueQ);
-          k += 3;
-        }
-      } else if (cyc === 'yearly') {
-        var yDay = (+cfg.monthlyDay || 0) || anchorD;
-        var firstYD = new Date(first * 86400000);
-        var yy = Math.max(anchorY, firstYD.getUTCFullYear());
-        while (true) {
-          var msY = Date.UTC(yy, anchorM, 1) / 86400000;
-          if (msY >= stop) break;
-          var dimY = new Date(Date.UTC(yy, anchorM + 1, 0)).getUTCDate();
-          var dueY = msY + Math.min(yDay, dimY) - 1;
-          if (first <= dueY && dueY < stop) append(dueY);
-          yy += 1;
-        }
-      } else {
-        for (var n = first; n < stop; n++) {
-          if (cyc === 'weekday') {
-            var wd = weekdayOf(n);
-            if (wd === 0 || wd === 6) continue;
-          }
-          append(n);
-        }
-      }
+      eachRuleDay(cfg, normCycle(cfg), anchor, first, stop, append);
     });
   }
 
@@ -422,6 +400,7 @@
         autoTransactions: buildAuto(dca, fixed, accounts, asOf || todayStr(), skips),
         skips: skips
       };
+      Object.defineProperty(data, '_revision', {value:r.revision || ''});
       return forMerge ? {data:data, baseline:baseline} : data;
     });
   }
@@ -458,7 +437,7 @@
     if (!ACCOUNT_TYPES[typ]) typ = 'other';
     var bal = Number(d.initial_balance || 0);
     if (!isFinite(bal) || Math.abs(bal) > MAX_AMOUNT) throw new Error('初始余额超出允许范围');
-    bal = Math.round(bal * 100) / 100;
+    if (!validMoney(bal)) throw new Error('初始余额最多两位小数');
     var idate = d.initial_date ? checkDate(d.initial_date) : todayStr();
     var row = {
       id: newId(), name: name, type: typ, initial_balance: bal, initial_date: idate,
@@ -469,7 +448,8 @@
   }
 
   function updateAccount(aid, d) {
-    return readAll('accounts').then(function (rows) {
+    return updateRows(['accounts'], function(r, commit){
+      var rows = r[0];
       var cur = null;
       for (var i = 0; i < rows.length; i++) if (rows[i].id === aid) { cur = rows[i]; break; }
       if (!cur) throw new Error('账户不存在');
@@ -487,20 +467,22 @@
       if ('initial_balance' in d) {
         var bal = Number(d.initial_balance || 0);
         if (!isFinite(bal) || Math.abs(bal) > MAX_AMOUNT) throw new Error('初始余额超出允许范围');
-        next.initial_balance = Math.round(bal * 100) / 100;
+        if (!validMoney(bal)) throw new Error('初始余额最多两位小数');
+        next.initial_balance = bal;
       }
       if ('initial_date' in d) next.initial_date = checkDate(d.initial_date);
       if ('note' in d) next.note = clip(d.note, 100);
       if ('archived' in d) next.archived = !!d.archived;
       if (next.type !== WEALTH_TYPE) next.parentAccountId = '';
-      return write([{ op: 'put', store: 'accounts', value: next }]).then(function () { return { ok: true }; });
-    });
+      return commit([{ op: 'put', store: 'accounts', value: next }]).then(function () { return { ok: true }; });
+    }, 2);
   }
 
-  function deleteAccount(aid) {
-    return Promise.all([
-      readAll('transactions'), readAll('accounts'), readAll('dca'), readAll('fixed'), readAll('skips')
-    ]).then(function (r) {
+  function deleteAccount(aid, expectedRevision) {
+    return updateRows(['transactions', 'accounts', 'dca', 'fixed', 'skips'], function(r, commit){
+      if (expectedRevision != null && r.revision !== expectedRevision){
+        throw new Error('账本已变化，请刷新后重新查看删除影响');
+      }
       var txs = r[0], accounts = r[1], dca = r[2], fixed = r[3], skips = r[4];
       if (!accounts.some(function (a) { return a.id === aid; })) throw new Error('账户不存在');
       var ops = [];
@@ -531,7 +513,7 @@
         if (dead[s.ruleId || 'default']) ops.push({ op: 'del', store: 'skips', key: s.k });
       });
       ops.push({ op: 'del', store: 'accounts', key: aid });
-      return write(ops).then(function () { return { ok: true }; });
+      return commit(ops).then(function () { return { ok: true }; });
     });
   }
 
@@ -565,9 +547,11 @@
   }
 
   function saveTransaction(d, tid) {
+    var notified = '';
+    try { notified = window.localStorage.getItem('jz_ledger_revision') || ''; } catch(e){}
     return ready().then(function () {
       return new Promise(function(resolve, reject){
-        var tx = db.transaction(['accounts', 'transactions'], 'readwrite');
+        var tx = ledgerWrite(['accounts', 'transactions']);
         var ledger = tx.objectStore('transactions'), accounts = tx.objectStore('accounts');
         var current = tid ? ledger.get(tid) : null;
         var accountIds = [clip(d.account_id, 40), clip(d.to_account_id, 40)].filter(Boolean);
@@ -576,7 +560,11 @@
           try {
             if (current && !current.result) throw new Error('记录不存在');
             saved = transactionRow(d, current && current.result, rows);
-            if (tid) ledger.put(saved); else ledger.add(saved);
+            if (tid) ledger.put(saved);
+            else {
+              ledger.add(saved);
+              tx.objectStore('meta').put({k:'revision', value:tx.revision, seq:seq});
+            }
           } catch(e){ failure = e; tx.abort(); }
         }
         /* 同一事务的请求按排队顺序完成；最后一个读取完成时再验证并写入。 */
@@ -590,7 +578,12 @@
           });
         } else if (current) current.onsuccess = save;
         else save();
-        tx.oncomplete = function(){ resolve(saved); };
+        tx.oncomplete = function(){
+          if (!tid) Object.defineProperty(saved, '_delta', {value:{
+            before:tx.previous.result && tx.previous.result.value || '', after:tx.revision, notified:notified
+          }});
+          resolve(saved);
+        };
         tx.onabort = function(){ reject(failure || tx.error || new Error('流水保存失败')); };
       });
     });
@@ -617,7 +610,7 @@
     });
     return ready().then(function () {
       return new Promise(function (resolve, reject) {
-        var tx = db.transaction(['accounts', 'transactions'], 'readwrite');
+        var tx = ledgerWrite(['accounts', 'transactions']);
         var ledger = tx.objectStore('transactions'), failure;
         var accounts = tx.objectStore('accounts').getAll();
         var previous = ledger.getAll(IDBKeyRange.bound(prefix, prefix + '~'));
@@ -669,25 +662,21 @@
     var linked = prepared.filter(function(p){ return p.action.target || p.action.targetSource; }).length;
     return ready().then(function(){
       return new Promise(function(resolve,reject){
-        var tx = db.transaction(['accounts','transactions'], 'readwrite');
+        var tx = ledgerWrite(['accounts','transactions']);
         var ledger = tx.objectStore('transactions'), failure;
         var accounts = tx.objectStore('accounts').getAll(), previous = ledger.getAll();
         var result = {count:prepared.length - linked, linked:linked};
         previous.onsuccess = function(){
           try {
-            var byId = new Map(), existing = new Map(), resolved = new Map(), linkedAccounts = new Map();
-            previous.result.forEach(function(r){
-              byId.set(r.id, r);
-              billSources(r.billSources).forEach(function(s){
-                existing.set(s.id, (existing.get(s.id) || []).concat(s.batch));
-              });
-            });
+            var index = billImportIndex(previous.result), existing = index.recorded;
+            var byId = new Map(), resolved = new Map(), linkedAccounts = new Map();
+            previous.result.forEach(function(r){ byId.set(r.id, r); });
             if (prepared.every(function(p){
               var batches = existing.get(p.source.id);
               return batches && batches.length === 1 && batches[0] === d.batch_id;
             })) return;
             var conflicts = prepared.filter(function(p){
-              var scope = billImportScope(previous.result, p.date, p.type, p.amount, p.source);
+              var scope = billImportScope(index, p.date, p.type, p.amount, p.source);
               return existing.has(p.source.id) ||
                 JSON.stringify(billImportSnapshot(scope)) !== JSON.stringify(p.action.seen) ||
                 (p.action.target && !scope.some(function(r){ return r.id === p.action.target; }));
@@ -742,7 +731,7 @@
   function deleteTransaction(tid) {
     return ready().then(function () {
       return new Promise(function(resolve, reject){
-        var tx = db.transaction('transactions', 'readwrite'), store = tx.objectStore('transactions');
+        var tx = ledgerWrite(['transactions']), store = tx.objectStore('transactions');
         var get = store.get(tid);
         get.onsuccess = function(){ if (get.result) store.delete(tid); };
         tx.onabort = function(){ reject(tx.error || new Error('删除失败')); };
@@ -760,7 +749,7 @@
     if (!row || row.id !== id) throw new Error('没有可撤销的这笔流水');
     return ready().then(function(){
       return new Promise(function(resolve, reject){
-        var tx = db.transaction(['accounts','transactions'], 'readwrite'), failure;
+        var tx = ledgerWrite(['accounts','transactions']), failure;
         var accounts = tx.objectStore('accounts').getAllKeys();
         accounts.onsuccess = function(){
           var ids = new Set(accounts.result);
@@ -784,26 +773,44 @@
     if (date > todayStr()) date = todayStr();
     var target = Number(d.value);
     if (!isFinite(target) || Math.abs(target) > MAX_AMOUNT) throw new Error('市值超出允许范围');
-    target = Math.round(target * 100) / 100;
+    if (!validMoney(target)) throw new Error('市值最多保留两位小数');
 
-    return snapshot(date).then(function (snap) {
-      var curBal = balanceOf(snap.accounts, snap.transactions, snap.autoTransactions, aid, date);
-      var delta = Math.round((target - curBal) * 100) / 100;
-      if (Math.abs(delta) < 0.005) return { changed: false, balance: curBal, delta: 0 };
-      var row = {
-        id: newId(), date: date, type: 'adjust', accountId: aid, toAccountId: '',
-        category: '', amount: delta, note: clip(d.note, 60) || '市值变动',
-        _seq: nextSeq(), created_at: new Date().toISOString()
-      };
-      return write([{ op: 'put', store: 'transactions', value: row }])
-        .then(function () { return { changed: true, balance: target, delta: delta }; });
-    });
+    var valuationId = d.valuationId || '';
+    if (valuationId && !/^val-[a-f0-9]{32}$/.test(valuationId)) throw new Error('估值编号无效');
+    function attempt(remaining){
+      return snapshot(date, true).then(function (view) {
+        var snap = view.data;
+        var curBal = balanceOf(snap.accounts, snap.transactions, snap.autoTransactions, aid, date);
+        var delta = (Math.round(target * 100) - Math.round(curBal * 100)) / 100;
+        if (valuationId && snap.transactions.some(function(t){ return t.id === valuationId; })){
+          if (delta) throw new Error('该期估值已记录，余额已变化，请刷新后核对');
+          return { changed:false, balance:curBal, delta:0 };
+        }
+        if (d.expectedBalance !== undefined && Math.round(d.expectedBalance * 100) !== Math.round(curBal * 100)){
+          throw new Error('账户余额已变化，请刷新后重新估值');
+        }
+        if (Math.abs(delta) > MAX_AMOUNT) throw new Error('调整差额超出允许范围');
+        if (Math.abs(delta) < 0.005) return { changed: false, balance: curBal, delta: 0 };
+        var row = {
+          id: valuationId || newId(), date: date, type: 'adjust', accountId: aid, toAccountId: '',
+          category: '', amount: delta, note: clip(d.note, 60) || '市值变动',
+          _seq: nextSeq(), created_at: new Date().toISOString()
+        };
+        return write([{ op: 'add', store: 'transactions', value: row }], view.baseline)
+          .then(function () { return { changed: true, balance: target, delta: delta }; });
+      }).catch(function(err){
+        if (remaining && err.code === 'STALE_MERGE') return attempt(remaining - 1);
+        throw err;
+      });
+    }
+    return attempt(2);
   }
 
   /* ---------- 配置版本 ---------- */
 
   function saveDca(d) {
-    var amount = Math.round(Number(d.amount || 0) * 100) / 100;
+    var amount = Number(d.amount || 0);
+    if (!validMoney(amount)) throw new Error('请输入有效金额，最多两位小数');
     if (!isFinite(amount) || amount < 0 || amount > MAX_AMOUNT) throw new Error('金额超出允许范围');
     var fid = clip(d.fromId || d.from_id, 40);
     var tid = clip(d.toId || d.to_id, 40);
@@ -820,7 +827,7 @@
     var rid = clip(d.ruleId || d.rule_id, 40);
     var isPeriodic = (cycle === 'weekly' || cycle === 'monthly' || cycle === 'quarterly' || cycle === 'yearly') || monthlyDay > 0;
 
-    return Promise.all([readAll('accounts'), readAll('dca')]).then(function (r) {
+    return updateRows(['accounts', 'dca'], function(r, commit){
       var accounts = r[0], versions = r[1];
       var types = {};
       accounts.forEach(function (a) { types[a.id] = a.type; });
@@ -873,7 +880,7 @@
         monthlyDay: monthlyDay, cycle: cycle, note: note, enabled: enabled
       };
       if (same) row.id = same.id;
-      return write([{ op: 'put', store: 'dca', value: row }]).then(function () {
+      return commit([{ op: 'put', store: 'dca', value: row }]).then(function () {
         return readAll('dca').then(function (v) {
           v.forEach(function (x) {
             if (!x.ruleId) x.ruleId = 'dca';
@@ -895,7 +902,8 @@
   /* 与 app.py save_fixed 对齐：不传 ruleId 为新增规则，
      首条或周期规则可指定起始日，之后新增每日/工作日规则一律从今天起；传 ruleId 为修改该规则。 */
   function saveFixed(d) {
-    var amount = Math.round(Number(d.amount || 0) * 100) / 100;
+    var amount = Number(d.amount || 0);
+    if (!validMoney(amount)) throw new Error('请输入有效金额，最多两位小数');
     if (!isFinite(amount) || amount < 0 || amount > MAX_AMOUNT) throw new Error('金额超出允许范围');
     var aid = clip(d.accountId || d.account_id, 40);
     if (!aid) throw new Error('请选择扣款账户');
@@ -915,7 +923,7 @@
     var rid = clip(d.ruleId || d.rule_id, 40);
     var isPeriodic = (cycle === 'weekly' || cycle === 'monthly' || cycle === 'quarterly' || cycle === 'yearly') || monthlyDay > 0;
 
-    return Promise.all([readAll('accounts'), readAll('fixed')]).then(function (r) {
+    return updateRows(['accounts', 'fixed'], function(r, commit){
       var accounts = r[0], versions = r[1];
       var acc = null;
       accounts.forEach(function (a) { if (a.id === aid) acc = a; });
@@ -972,7 +980,7 @@
         cycle: cycle, note: note, endDate: endDate, enabled: enabled, reimbursable: !!d.reimbursable
       };
       if (same) row.id = same.id;
-      return write([{ op: 'put', store: 'fixed', value: row }]).then(function () {
+      return commit([{ op: 'put', store: 'fixed', value: row }]).then(function () {
         return readAll('fixed').then(function (v) {
           v.forEach(function (x) {
             if (!x.ruleId) x.ruleId = 'default';
@@ -996,9 +1004,7 @@
   function deleteDca(ruleId) {
     var hasRule = ruleId !== undefined && ruleId !== null && String(ruleId) !== '';
     var rid = hasRule ? clip(ruleId, 40) : '';
-    return Promise.all([
-      readAll('accounts'), readAll('dca'), readAll('skips')
-    ]).then(async function (r) {
+    return updateRows(['accounts', 'dca', 'skips'], async function(r, commit){
       var accounts = r[0], dca = r[1], skips = r[2];
       var targetRids = Object.create(null);
       var ops = [];
@@ -1046,7 +1052,7 @@
       skips.forEach(function (s) {
         if (targetRids[s.ruleId || 'default'] || (!hasRule && s.ruleId === 'dca')) ops.push({ op: 'del', store: 'skips', key: s.k });
       });
-      return write(ops).then(function () {
+      return commit(ops).then(function () {
         return { ok: true, preserved: virtualTxs.length, deletedRuleIds: Object.keys(targetRids) };
       });
     });
@@ -1055,7 +1061,7 @@
   /* 删除一条规则的全部版本，不影响其他规则 */
   function deleteFixedRule(ruleId) {
     var rid = clip(ruleId, 40);
-    return Promise.all([readAll('fixed'), readAll('skips')]).then(function (r) {
+    return updateRows(['fixed', 'skips'], function(r, commit){
       var ops = [];
       r[0].forEach(function (v) {
         if ((v.ruleId || 'default') === rid) {
@@ -1067,7 +1073,7 @@
       r[1].forEach(function (s) {
         if ((s.ruleId || 'default') === rid) ops.push({ op: 'del', store: 'skips', key: s.k });
       });
-      return write(ops).then(function () { return { ok: true }; });
+      return commit(ops).then(function () { return { ok: true }; });
     });
   }
 
@@ -1076,11 +1082,11 @@
     d = d || {};
     var rid = clip(d.ruleId || d.rule_id, 40) || 'default';
     var ds = checkDate(d.date);
-    return Promise.all([readAll('dca'), readAll('fixed')]).then(function (r) {
+    return updateRows(['dca', 'fixed'], function(r, commit){
       var has = r[0].some(function (v) { return (v.ruleId || 'dca') === rid; }) ||
                 r[1].some(function (v) { return (v.ruleId || 'default') === rid; });
       if (!has) throw new Error('规则不存在或已被删除');
-      return write([{
+      return commit([{
         op: 'put', store: 'skips',
         value: { k: rid + '|' + ds, ruleId: rid, date: ds }
       }]).then(function () { return { ok: true, ruleId: rid, date: ds }; });
@@ -1219,7 +1225,7 @@
         toAid = '';
       }
       var amt = importMoney(t.amount, '流水', i);
-      if (t.type === 'adjust' ? amt === 0 : amt <= 0) invalidRow('流水', i, '金额无效');
+      if (!validMoney(Number(t.amount)) || (t.type === 'adjust' ? amt === 0 : amt <= 0)) invalidRow('流水', i, '金额无效（' + (t.date || '未知日期') + '，请核对到分）');
       var date = importDate(t.date, '流水', i);
       txOps.push({
         op: 'put', store: 'transactions', value: {
@@ -1355,7 +1361,7 @@
       return saveTransaction(body, parts[2]);
     }
     if (method === 'DELETE' && parts.length === 3 && parts[1] === 'accounts') {
-      return deleteAccount(parts[2]);
+      return deleteAccount(parts[2], opts.expectedRevision);
     }
     if (method === 'DELETE' && parts.length === 3 && parts[1] === 'transactions') {
       return deleteTransaction(parts[2]);
@@ -1383,7 +1389,7 @@
     return Promise.resolve().then(function () { return route(path, opts); }).then(function(result){
       if (opts && String(opts.method || 'GET').toUpperCase() !== 'GET'){
         if (path === '/api/import' || path === '/api/clear') lastDeletedTx = null;
-        try { window.localStorage.setItem('jz_ledger_revision', newId()); } catch(e){}
+        try { window.localStorage.setItem('jz_ledger_revision', result && result._delta ? result._delta.after : newId()); } catch(e){}
       }
       return result;
     });
