@@ -2,7 +2,7 @@
 /* 每个实例独立持有数据库连接和撤销状态。仅通过参数使用页面端的共享业务规则。 */
 export function createLedgerStorage(window, rules, io = {}){
   const {
-    validMoney, compareLedgerRows, canPostToAccount, transferBalanceDelta, eachRuleDay, isRuleCycle,
+    validMoney, checkedReimbClaims, compareLedgerRows, canPostToAccount, transferBalanceDelta, eachRuleDay, isRuleCycle,
     billSource, billSources, billImportIndex, billImportScope, billImportSnapshot, checkedFundHoldings, computeHoldingsSummary
   } = rules;
   const {indexedDB, IDBKeyRange} = window;
@@ -588,6 +588,9 @@ export function createLedgerStorage(window, rules, io = {}){
       amount:checkAmount(d.amount, typ === 'adjust'), category:hasCategory ? category : '',
       note:clip(d.note, 60), reimbursable:hasCategory && !!d.reimbursable
     });
+    if (typ === 'income' && row.reimbursable && !cur && d.reimbClaims){
+      row.reimbClaims = checkedReimbClaims(d.reimbClaims);
+    }
     if (legacy) row.legacyUnassigned = true;
     else delete row.legacyUnassigned;
     if (cur && Array.isArray(d.removeBillSources)){
@@ -620,6 +623,12 @@ export function createLedgerStorage(window, rules, io = {}){
         function fail(e){ failure = e; tx.abort(); }
         function save(cur, data){
           try {
+            if (!cur && data.reimbClaims && (!opts || opts.expectedRevision == null)){
+              throw new Error('请从最新的报销明细确认入账。');
+            }
+            if (opts && opts.expectedRevision != null && opts.expectedRevision !== (tx.previous.result && tx.previous.result.value || '')){
+              throw new Error('账本已变化，请重新打开报销明细，核对剩余金额后再入账。');
+            }
             saved = transactionRow(data, cur, rows);
             if (tid) ledger.put(saved);
             else {
@@ -1040,7 +1049,59 @@ export function createLedgerStorage(window, rules, io = {}){
   // rules.js
   /* ---------- 配置版本 ---------- */
 
-  function saveDca(d) {
+  /* 读到最新版本后再应用表单差量。同一天的写入复用原版本，跨日则保留历史。 */
+  function saveRule(kind, body, opts) {
+    return updateRows(['accounts', kind], function(r, commit){
+      checkGeneration(opts.expectedGeneration, r.generation);
+      var versions = r[1], rid = clip(body.ruleId || body.rule_id, 40), day = todayStr();
+      versions.forEach(function(v){ if (!v.ruleId) v.ruleId = kind === 'fixed' ? 'default' : 'dca'; });
+      versions.sort(function(a,b){
+        if (a.effectiveFrom !== b.effectiveFrom) return a.effectiveFrom < b.effectiveFrom ? -1 : 1;
+        return a.id - b.id;
+      });
+      var current = null, d = body;
+      if (rid){
+        versions.forEach(function(v){
+          if (v.ruleId === rid && (!current || v.effectiveFrom <= day)) current = v;
+        });
+        if (!current) throw new Error(kind === 'fixed' ? '规则不存在或已被删除' : '定投规则不存在或已被删除');
+        if (opts.expectedFields){
+          var values = Object.assign({note:'', endDate:'', reimbursable:false, enabled:true}, current);
+          checkEditFields(opts.expectedFields, values, body);
+          d = Object.assign(values, body);
+        }
+      }
+      return (kind === 'fixed' ? saveFixed : saveDca)(d, r, commit, current);
+    }, 2);
+  }
+
+  /* 旧账户仍可用于原规则。类型不再匹配时可以停用，不能把它指定给新规则。 */
+  function checkRuleAccount(accounts, id, types, previous, enabled, message){
+    var account = accounts.find(function(a){ return a.id === id; });
+    if (!account) throw new Error(message);
+    if (previous && !enabled) return;
+    if (!types[account.type]) throw new Error(message);
+    if (account.archived && !(previous && previous.enabled !== false)){
+      throw new Error('账户已归档，请重新选择可用账户。');
+    }
+  }
+
+  /* 提交后直接返回确认写入的版本，避免二次读取失败被误报为保存失败。 */
+  function commitRule(kind, row, versions, commit){
+    return commit([{op:'put', store:kind, value:row}]).then(function(id){
+      if (id == null) return readAll(kind).then(function(rows){ return {[kind]:rows}; });
+      row.id = id;
+      var result = versions.filter(function(v){ return v.id !== id; }).concat(row);
+      result.sort(function(a,b){
+        if (a.ruleId !== b.ruleId) return a.ruleId < b.ruleId ? -1 : 1;
+        if (a.effectiveFrom !== b.effectiveFrom) return a.effectiveFrom < b.effectiveFrom ? -1 : 1;
+        return a.id - b.id;
+      });
+      return {[kind]:result};
+    });
+  }
+
+  function saveDca(d, r, commit, current) {
     var amount = Number(d.amount || 0);
     if (!validMoney(amount)) throw new Error('请输入有效金额，最多两位小数');
     if (!isFinite(amount) || amount < 0 || amount > MAX_AMOUNT) throw new Error('金额超出允许范围');
@@ -1059,81 +1120,49 @@ export function createLedgerStorage(window, rules, io = {}){
     var rid = clip(d.ruleId || d.rule_id, 40);
     var isPeriodic = (cycle === 'weekly' || cycle === 'monthly' || cycle === 'quarterly' || cycle === 'yearly') || monthlyDay > 0;
 
-    return updateRows(['accounts', 'dca'], function(r, commit){
-      var accounts = r[0], versions = r[1];
-      var types = {};
-      accounts.forEach(function (a) { types[a.id] = a.type; });
-      if (!DAILY_TYPES[types[fid]]) throw new Error('扣款账户需为「活期」或「银行卡」');
-      if (!HOLD_TYPES[types[tid]]) throw new Error('转入账户需为长期持有类（定期/股票/基金/其他）');
+    var accounts = r[0], versions = r[1];
+    checkRuleAccount(accounts, fid, DAILY_TYPES, current && current.fromId === fid && current, enabled,
+      '扣款账户需为「活期」或「银行卡」');
+    checkRuleAccount(accounts, tid, HOLD_TYPES, current && current.toId === tid && current, enabled,
+      '转入账户需为长期持有类（定期/股票/基金/其他）');
 
-      versions.forEach(function (v) { if (!v.ruleId) v.ruleId = 'dca'; });
-      versions.sort(function (a, b) {
-        if (a.effectiveFrom !== b.effectiveFrom) return a.effectiveFrom < b.effectiveFrom ? -1 : 1;
-        return a.id - b.id;
-      });
-
-      var eff, same = null, exists = false, i;
-      if (rid) {
-        var firstEff = null, firstMd = 0;
-        for (i = 0; i < versions.length; i++) {
-          if (versions[i].ruleId === rid) {
-            exists = true;
-            if (firstEff === null || versions[i].effectiveFrom < firstEff) {
-              firstEff = versions[i].effectiveFrom;
-              firstMd = +versions[i].monthlyDay || 0;
-            }
-          }
-        }
-        if (!exists) throw new Error('定投规则不存在或已被删除');
-        eff = todayStr();
-        if (firstEff && firstEff > eff) eff = firstEff;
-        if ((cycle === 'monthly' || cycle === 'quarterly' || cycle === 'yearly') && monthlyDay === 0) {
-          monthlyDay = firstMd || +eff.slice(8, 10);
-        }
-      } else if (!versions.length || isPeriodic) {
-        eff = checkDate(d.startDate || d.start_date || todayStr());
-        if (eff > todayStr() && !isPeriodic) throw new Error('起始日不能晚于今天');
-        if ((cycle === 'monthly' || cycle === 'quarterly' || cycle === 'yearly') && monthlyDay === 0) {
-          monthlyDay = +eff.slice(8, 10);
-        }
-        rid = newId();
-      } else {
-        eff = todayStr();
-        rid = newId();
+    var eff, same = null, i;
+    if (rid) {
+      var first = versions.find(function(v){ return v.ruleId === rid; });
+      var firstEff = first.effectiveFrom, firstMd = +first.monthlyDay || 0;
+      eff = todayStr();
+      if (firstEff && firstEff > eff) eff = firstEff;
+      if ((cycle === 'monthly' || cycle === 'quarterly' || cycle === 'yearly') && monthlyDay === 0) {
+        monthlyDay = firstMd || +eff.slice(8, 10);
       }
-      for (i = versions.length - 1; i >= 0; i--) {
-        if (versions[i].ruleId === rid && versions[i].effectiveFrom === eff) {
-          same = versions[i]; break;
-        }
+    } else if (!versions.length || isPeriodic) {
+      eff = checkDate(d.startDate || d.start_date || todayStr());
+      if (eff > todayStr() && !isPeriodic) throw new Error('起始日不能晚于今天');
+      if ((cycle === 'monthly' || cycle === 'quarterly' || cycle === 'yearly') && monthlyDay === 0) {
+        monthlyDay = +eff.slice(8, 10);
       }
-      var row = {
-        ruleId: rid, effectiveFrom: eff, amount: amount,
-        fromId: fid, toId: tid, weekdaysOnly: weekdays,
-        monthlyDay: monthlyDay, cycle: cycle, note: note, enabled: enabled
-      };
-      if (same) row.id = same.id;
-      return commit([{ op: 'put', store: 'dca', value: row }]).then(function () {
-        return readAll('dca').then(function (v) {
-          v.forEach(function (x) {
-            if (!x.ruleId) x.ruleId = 'dca';
-            x.monthlyDay = +x.monthlyDay || 0;
-            x.cycle = x.cycle || '';
-            x.note = x.note || '';
-          });
-          v.sort(function (a, b) {
-            if (a.ruleId !== b.ruleId) return a.ruleId < b.ruleId ? -1 : 1;
-            if (a.effectiveFrom !== b.effectiveFrom) return a.effectiveFrom < b.effectiveFrom ? -1 : 1;
-            return a.id - b.id;
-          });
-          return { dca: v };
-        });
-      });
-    });
+      rid = newId();
+    } else {
+      eff = todayStr();
+      rid = newId();
+    }
+    for (i = versions.length - 1; i >= 0; i--) {
+      if (versions[i].ruleId === rid && versions[i].effectiveFrom === eff) {
+        same = versions[i]; break;
+      }
+    }
+    var row = {
+      ruleId: rid, effectiveFrom: eff, amount: amount,
+      fromId: fid, toId: tid, weekdaysOnly: weekdays,
+      monthlyDay: monthlyDay, cycle: cycle, note: note, enabled: enabled
+    };
+    if (same) row.id = same.id;
+    return commitRule('dca', row, versions, commit);
   }
 
   /* 与 app.py save_fixed 对齐：不传 ruleId 为新增规则，
      首条或周期规则可指定起始日，之后新增每日/工作日规则一律从今天起；传 ruleId 为修改该规则。 */
-  function saveFixed(d) {
+  function saveFixed(d, r, commit, current) {
     var amount = Number(d.amount || 0);
     if (!validMoney(amount)) throw new Error('请输入有效金额，最多两位小数');
     if (!isFinite(amount) || amount < 0 || amount > MAX_AMOUNT) throw new Error('金额超出允许范围');
@@ -1155,81 +1184,46 @@ export function createLedgerStorage(window, rules, io = {}){
     var rid = clip(d.ruleId || d.rule_id, 40);
     var isPeriodic = (cycle === 'weekly' || cycle === 'monthly' || cycle === 'quarterly' || cycle === 'yearly') || monthlyDay > 0;
 
-    return updateRows(['accounts', 'fixed'], function(r, commit){
-      var accounts = r[0], versions = r[1];
-      var acc = null;
-      accounts.forEach(function (a) { if (a.id === aid) acc = a; });
-      if (!acc || !DAILY_TYPES[acc.type]) throw new Error('扣款账户需为「活期」或「银行卡」');
+    var accounts = r[0], versions = r[1];
+    checkRuleAccount(accounts, aid, DAILY_TYPES, current && current.accountId === aid && current, enabled,
+      '扣款账户需为「活期」或「银行卡」');
 
-      versions.forEach(function (v) { if (!v.ruleId) v.ruleId = 'default'; });
-      versions.sort(function (a, b) {
-        if (a.effectiveFrom !== b.effectiveFrom) return a.effectiveFrom < b.effectiveFrom ? -1 : 1;
-        return a.id - b.id;
-      });
-
-      var eff, same = null, exists = false, i;
-      if (rid) {
-        var firstEff = null, firstMd = 0;
-        for (i = 0; i < versions.length; i++) {
-          if (versions[i].ruleId === rid) {
-            exists = true;
-            if (firstEff === null || versions[i].effectiveFrom < firstEff) {
-              firstEff = versions[i].effectiveFrom;
-              firstMd = +versions[i].monthlyDay || 0;
-            }
-          }
-        }
-        if (!exists) throw new Error('规则不存在或已被删除');
-        eff = todayStr();
-        /* 首次扣款日在未来的规则：改动落在首次版本上，不提前生效 */
-        if (firstEff && firstEff > eff) eff = firstEff;
-        if (endDate && firstEff && endDate < firstEff) throw new Error('结束日期不能早于起始日');
-        if ((cycle === 'monthly' || cycle === 'quarterly' || cycle === 'yearly') && monthlyDay === 0) {
-          monthlyDay = firstMd || +eff.slice(8, 10);
-        }
-      } else if (!versions.length || isPeriodic) {
-        /* 周期规则允许指定未来的首次扣款日，到那天之前不产生支出 */
-        eff = checkDate(d.startDate || d.start_date || todayStr());
-        if (eff > todayStr() && !isPeriodic) throw new Error('起始日不能晚于今天');
-        if ((cycle === 'monthly' || cycle === 'quarterly' || cycle === 'yearly') && monthlyDay === 0) {
-          monthlyDay = +eff.slice(8, 10);
-        }
-        rid = !versions.length ? 'default' : newId();
-        if (endDate && endDate < eff) throw new Error('结束日期不能早于起始日');
-      } else {
-        eff = todayStr();
-        rid = newId();
-        if (endDate && endDate < eff) throw new Error('结束日期不能早于起始日');
+    var eff, same = null, i;
+    if (rid) {
+      var first = versions.find(function(v){ return v.ruleId === rid; });
+      var firstEff = first.effectiveFrom, firstMd = +first.monthlyDay || 0;
+      eff = todayStr();
+      if (firstEff && firstEff > eff) eff = firstEff;
+      if (endDate && firstEff && endDate < firstEff) throw new Error('结束日期不能早于起始日');
+      if ((cycle === 'monthly' || cycle === 'quarterly' || cycle === 'yearly') && monthlyDay === 0) {
+        monthlyDay = firstMd || +eff.slice(8, 10);
       }
-      for (i = versions.length - 1; i >= 0; i--) {
-        if (versions[i].ruleId === rid && versions[i].effectiveFrom === eff) {
-          same = versions[i]; break;
-        }
+    } else if (!versions.length || isPeriodic) {
+      /* 周期规则允许指定未来的首次扣款日，到那天之前不产生支出 */
+      eff = checkDate(d.startDate || d.start_date || todayStr());
+      if (eff > todayStr() && !isPeriodic) throw new Error('起始日不能晚于今天');
+      if ((cycle === 'monthly' || cycle === 'quarterly' || cycle === 'yearly') && monthlyDay === 0) {
+        monthlyDay = +eff.slice(8, 10);
       }
-      var row = {
-        ruleId: rid, effectiveFrom: eff, amount: amount, accountId: aid,
-        category: category, weekdaysOnly: weekdays, monthlyDay: monthlyDay,
-        cycle: cycle, note: note, endDate: endDate, enabled: enabled, reimbursable: !!d.reimbursable
-      };
-      if (same) row.id = same.id;
-      return commit([{ op: 'put', store: 'fixed', value: row }]).then(function () {
-        return readAll('fixed').then(function (v) {
-          v.forEach(function (x) {
-            if (!x.ruleId) x.ruleId = 'default';
-            x.monthlyDay = +x.monthlyDay || 0;
-            x.cycle = x.cycle || '';
-            x.note = x.note || '';
-            x.endDate = x.endDate || '';
-          });
-          v.sort(function (a, b) {
-            if (a.ruleId !== b.ruleId) return a.ruleId < b.ruleId ? -1 : 1;
-            if (a.effectiveFrom !== b.effectiveFrom) return a.effectiveFrom < b.effectiveFrom ? -1 : 1;
-            return a.id - b.id;
-          });
-          return { fixed: v };
-        });
-      });
-    });
+      rid = !versions.length ? 'default' : newId();
+      if (endDate && endDate < eff) throw new Error('结束日期不能早于起始日');
+    } else {
+      eff = todayStr();
+      rid = newId();
+      if (endDate && endDate < eff) throw new Error('结束日期不能早于起始日');
+    }
+    for (i = versions.length - 1; i >= 0; i--) {
+      if (versions[i].ruleId === rid && versions[i].effectiveFrom === eff) {
+        same = versions[i]; break;
+      }
+    }
+    var row = {
+      ruleId: rid, effectiveFrom: eff, amount: amount, accountId: aid,
+      category: category, weekdaysOnly: weekdays, monthlyDay: monthlyDay,
+      cycle: cycle, note: note, endDate: endDate, enabled: enabled, reimbursable: !!d.reimbursable
+    };
+    if (same) row.id = same.id;
+    return commitRule('fixed', row, versions, commit);
   }
 
   /* 删除单条定投或清空全部定投：先将截至今天已派生的定投转账固化为真实流水，避免账单与余额突变 */
@@ -1468,6 +1462,9 @@ export function createLedgerStorage(window, rules, io = {}){
       if (t.type === 'transfer' && t.sourceDcaRule && /^dca-[0-9a-f]{26}\d{4}-\d\d-\d\d$/.test(t.id)){
         txOps[txOps.length - 1].value.sourceDcaRule = clip(t.sourceDcaRule, 40);
       }
+      if (t.type === 'income' && t.reimbClaims && t.reimbClaims.length){
+        txOps[txOps.length - 1].value.reimbClaims = checkedReimbClaims(t.reimbClaims);
+      }
       if (legacyExpense) txOps[txOps.length - 1].value.legacyUnassigned = true;
       if (Array.isArray(t.billSources) && t.billSources.length){
         txOps[txOps.length - 1].value.billSources = billSources(t.billSources);
@@ -1583,7 +1580,7 @@ export function createLedgerStorage(window, rules, io = {}){
     if (method === 'GET' && path.split('?')[0] === '/api/data') return snapshot();
 
     if (method === 'POST' && path.split('?')[0] === '/api/accounts') return addAccount(body);
-    if (method === 'POST' && path.split('?')[0] === '/api/transactions') return saveTransaction(body);
+    if (method === 'POST' && path.split('?')[0] === '/api/transactions') return saveTransaction(body, null, opts);
     if (method === 'POST' && path === '/api/transactions/restore') return restoreDeletedTx(body.id);
     if (method === 'POST' && path.split('?')[0] === '/api/transactions/batch') return addTransactionBatch(body, false);
     if (method === 'POST' && path.split('?')[0] === '/api/transactions/import-batch'){
@@ -1593,8 +1590,8 @@ export function createLedgerStorage(window, rules, io = {}){
     if (method === 'POST' && path.split('?')[0] === '/api/revalue') return revalue(body, opts.expectedGeneration);
     if (method === 'POST' && path.split('?')[0] === '/api/import') return replaceAll(body, opts.expectedBase, opts.preserveHistory);
     if (method === 'POST' && path.split('?')[0] === '/api/clear') return clearAll();
-    if (method === 'POST' && path.split('?')[0] === '/api/dca') return saveDca(body);
-    if (method === 'POST' && path.split('?')[0] === '/api/fixed') return saveFixed(body);
+    if (method === 'POST' && path.split('?')[0] === '/api/dca') return saveRule('dca', body, opts);
+    if (method === 'POST' && path.split('?')[0] === '/api/fixed') return saveRule('fixed', body, opts);
     if (method === 'POST' && path.split('?')[0] === '/api/skips') return addSkip(body);
 
     if (method === 'PUT' && parts.length === 3 && parts[1] === 'accounts') {
