@@ -1,7 +1,7 @@
 /* 离线缓存：让「添加到主屏幕」之后断网也能打开。
    数据本身在 IndexedDB，与本缓存无关；这里只缓存界面外壳。
    改动界面后把 CACHE 版本号 +1，手机下次联网打开时会自动换新。 */
-const CACHE = 'jizhang-v202';
+const CACHE = 'jizhang-v206';
 /* 版本号同时用于给 localdb.js 加查询串：HTML 里的引用一变，
    旧 Service Worker 的缓存必然 miss，从而强制回源拿新代码。
    必须与 build_mobile.py::sw_ver() 提取的纯数字一致（?v=29），
@@ -68,7 +68,7 @@ async function fetchShell(){
     if (!res.ok) continue;
     var html = await res.text();
     var version = /app-version"\s+content="(\d+)"/.exec(html);
-    var db = /src="localdb\.js\?v=(\d+)" data-sha256="([a-f0-9]{64})"/.exec(html);
+    var db = /href="localdb\.js\?v=(\d+)" data-sha256="([a-f0-9]{64})"/.exec(html);
     if (version && version[1] === VER && db && db[1] === VER && appScriptOf(html)){
       return {html:html, dbHash:db[2], app:appScriptOf(html)};
     }
@@ -106,8 +106,11 @@ async function installVersion(){
       var old = !fresh && await pickFromOld(url);
       var res = old && old.ok ? old : await fetchFresh(url);
       if (res.ok) await shared.put(url, res);
-      else if (!hit || !hit.ok) await shared.delete(url);
-    } catch(e){ /* 非核心资源联网后可以重取 */ }
+      else if (!hit || !hit.ok) throw Error('离线资源下载失败');
+    } catch(e){
+      /* 图表参与首屏渲染。缺图表库时继续使用上一版，字体和图标允许联网后补齐。 */
+      if (p === './lib/chart.umd.min.js') throw e;
+    }
   }));
   await cache.put(NAV_KEY, new Response(shell.html, {headers:{'Content-Type':'text/html; charset=utf-8'}}));
   await self.skipWaiting();
