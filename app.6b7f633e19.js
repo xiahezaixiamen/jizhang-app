@@ -4318,16 +4318,11 @@ if (typeof renderWishlist === 'function') renderWishlist();
 }
 ;
 var CHANGELOG = [
+{v:'209', date:'2026-12-14', items:[
+'优化概览卡片排版与页面视觉细节'
+]},
 {v:'208', date:'2026-12-14', items:[
 '优化弹窗编辑与页面交互细节'
-]},
-{v:'207', date:'2026-12-12', items:[
-'合账时按账户核对基金持仓和估值，保留两端分别新增的持仓',
-'多窗口编辑定投和固定支出时保留最新状态，账户归档后草稿提醒重选，账户改类型后仍可暂停规则',
-'报销入账后显示剩余待报销金额，收支统计同步剔除对应报销收入',
-'修复刷新失败后重复保存、旧弹窗误关新草稿、标签明细翻页和心愿单余额评估',
-'精简数据页说明，点「版本更新」查看最近两版记录',
-'心愿单展开时再计算价值换算，加快大账本分析页加载'
 ]}
 ];
 ;
@@ -13464,7 +13459,7 @@ var btn = '<button type="button" class="acct-hold-btn' + (count ? ' has-items' :
 '" data-act="acct-holdings" data-id="' + esc(aid) + '">' + esc(btnLabel) + '</button>';
 return {btn: btn, sub: ''};
 }
-var FP_BAR_COLORS = ['#0066cc', '#34c759', '#ff9500', '#af52de', '#ff2d55', '#5ac8fa'];
+var FP_BAR_COLORS = ['#3b82f6', '#10b981', '#f59e0b', '#8b5cf6', '#ec4899', '#06b6d4'];
 function renderFundAnalysisPanel(){
 var panel = document.getElementById('ov-fund-panel');
 if (!panel) return;
@@ -13523,14 +13518,16 @@ return y.value - x.value;
 var pCls = isPriv ? '' : (totalProfit > 0.005 ? ' val-up' : (totalProfit < -0.005 ? ' val-down' : ' val-flat'));
 var pSign = totalProfit > 0.005 ? '+' : (totalProfit < -0.005 ? '-' : '');
 var pctText = (totalProfit > 0.005 ? '+' : '') + totalPct.toFixed(2) + '%';
-var kpiHtml = '<div class="fp-kpis">' +
-'<div class="fp-kpi"><span class="fp-kpi-lab">持仓总市值</span><b class="fp-kpi-val">' +
-(isPriv ? '••••' : money(totalValue)) + '</b></div>' +
-'<div class="fp-kpi"><span class="fp-kpi-lab">累计投入</span><b class="fp-kpi-val">' +
-(isPriv ? '••••' : money(totalCost)) + '</b></div>' +
-'<div class="fp-kpi"><span class="fp-kpi-lab">累计盈亏</span><b class="fp-kpi-val' + pCls + '">' +
-(isPriv ? '••••' : (pSign + money(Math.abs(totalProfit)))) + '</b>' +
-(isPriv ? '' : '<span class="fp-kpi-sub' + pCls + '">' + pctText + '</span>') +
+var heroHtml = '<div class="fp-hero">' +
+'<div class="fp-hero-main">' +
+'<span class="fp-hero-lab">持仓总市值</span>' +
+'<b class="fp-hero-val">' + (isPriv ? '••••' : money(totalValue)) + '</b>' +
+'<span class="fp-hero-cost">投入 ' + (isPriv ? '••••' : money(totalCost)) + '</span>' +
+'</div>' +
+'<div class="fp-hero-profit">' +
+'<span class="fp-hero-lab">累计盈亏</span>' +
+'<b class="fp-hero-pval' + pCls + '">' + (isPriv ? '••••' : (pSign + money(Math.abs(totalProfit)))) + '</b>' +
+(isPriv ? '' : '<span class="fp-pct-chip' + pCls + '">' + pctText + '</span>') +
 '</div>' +
 '</div>';
 var barHtml = '';
@@ -13553,7 +13550,7 @@ dayStr = ' · <span class="' + dCls + '">日 ' + (it.changePct > 0 ? '+' : '') +
 }
 var metaLine = isPriv
 ? ('<span>' + esc(it.code) + ' · ' + esc(it.acctName) + (it.lastDate ? ' · ' + esc(it.lastDate.slice(5)) : '') + '</span>')
-: ('<span>' + esc(it.code) + ' · ' + esc(it.acctName) + ' · 占比 ' + shareRatio + dayStr + '</span>');
+: ('<span>' + esc(it.code) + ' · ' + esc(it.acctName) + ' · ' + shareRatio + dayStr + '</span>');
 var rightCol = isPriv
 ? '<div class="fp-row-right"><span class="muted small">已隐藏</span></div>'
 : ('<div class="fp-row-right"><b>' + money(it.value) + '</b>' +
@@ -13571,15 +13568,13 @@ rightCol +
 var isOpen = isFundPanelOpen();
 var toggleBtn = '<button type="button" class="fp-toggle-btn" data-act="fp-toggle" aria-expanded="' + (isOpen ? 'true' : 'false') + '">' +
 (isOpen ? '收起持仓明细 ▴' : ('展开全部 ' + items.length + ' 只持仓 ▾')) + '</button>';
+var headSub = items.length + '只' + (latestDate ? (' · ' + esc(latestDate.slice(5))) : '');
 panel.innerHTML =
-'<div class="card-head">' +
-'<h3>基金持仓</h3>' +
-'<span class="val-badge is-on">' + items.length + ' 只</span>' +
-(latestDate ? '<span class="muted small">净值 ' + esc(latestDate.slice(5)) + '</span>' : '') +
-'<span class="spacer"></span>' +
-'<button class="btn btn-sm" type="button" data-act="val-refresh-all">刷新估值</button>' +
+'<div class="fp-head">' +
+'<div class="fp-head-l"><h3>基金持仓</h3><span class="fp-head-sub">' + headSub + '</span></div>' +
+'<button class="fp-refresh-btn" type="button" data-act="val-refresh-all">刷新估值</button>' +
 '</div>' +
-kpiHtml + barHtml + (isOpen ? listHtml : '') + toggleBtn;
+heroHtml + barHtml + (isOpen ? listHtml : '') + toggleBtn;
 }
 function updateValuationRefreshBtn(){
 var btn = document.getElementById('ov-val-refresh');
