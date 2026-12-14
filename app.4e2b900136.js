@@ -4318,6 +4318,9 @@ if (typeof renderWishlist === 'function') renderWishlist();
 }
 ;
 var CHANGELOG = [
+{v:'208', date:'2026-12-14', items:[
+'优化弹窗编辑与页面交互细节'
+]},
 {v:'207', date:'2026-12-12', items:[
 '合账时按账户核对基金持仓和估值，保留两端分别新增的持仓',
 '多窗口编辑定投和固定支出时保留最新状态，账户归档后草稿提醒重选，账户改类型后仍可暂停规则',
@@ -4325,11 +4328,6 @@ var CHANGELOG = [
 '修复刷新失败后重复保存、旧弹窗误关新草稿、标签明细翻页和心愿单余额评估',
 '精简数据页说明，点「版本更新」查看最近两版记录',
 '心愿单展开时再计算价值换算，加快大账本分析页加载'
-]},
-{v:'206', date:'2026-12-12', items:[
-'基金估值期间导出备份或仅上传到云端，持仓和调账流水保持一致',
-'多个窗口修改同一笔流水或账户时保护已有修改，余额变化时提醒重新核对，恢复账本后旧撤销自动失效',
-'打开账本失败时可直接重试，检查更新时明确提示网络或安装异常'
 ]}
 ];
 ;
@@ -13043,8 +13041,9 @@ var subMeta = (typeof privacyOn !== 'undefined' && privacyOn)
 : ('代码 ' + esc(h.code) + ' · 净值 ' + h.lastNav.toFixed(4) +
 (h.lastDate ? ' (' + esc(h.lastDate.slice(5)) + ')' : '') +
 ' · 约 ' + h.shares + ' 份');
+var isPriv = typeof privacyOn !== 'undefined' && privacyOn;
 var hasDca = h.dcaAmount > 0;
-var dcaVal = hasDca && !privacyOn ? String(h.dcaAmount) : '';
+var dcaVal = hasDca && !isPriv ? String(h.dcaAmount) : '';
 return '<div class="fh-item">' +
 '<div class="fh-item-head">' +
 '<div class="fh-item-main">' +
@@ -13061,11 +13060,27 @@ return '<div class="fh-item">' +
 '<div class="fh-dca-inline" data-fh-dca-wrap="' + esc(h.id) + '"' + (hasDca ? '' : ' hidden') + '>' +
 '<span class="fh-dca-lab">每工作日</span>' +
 '<span class="fh-dca-box"><span class="fh-dca-yen">¥</span>' +
-'<input type="number" class="fh-dca-input" placeholder="' + (privacyOn && hasDca ? '留空保留' : '') + '" step="0.01" min="0" inputmode="decimal" data-fh-dca="' + esc(h.id) + '" value="' + esc(dcaVal) + '">' +
+'<input type="number" class="fh-dca-input" placeholder="' + (isPriv && hasDca ? '留空保留' : '') + '" step="0.01" min="0" inputmode="decimal" data-fh-dca="' + esc(h.id) + '" value="' + esc(dcaVal) + '">' +
 '</span>' +
 '</div>' +
 '<span class="spacer"></span>' +
+'<button type="button" class="fh-edit-btn" data-fh-edit="' + esc(h.id) + '" aria-expanded="false">编辑</button>' +
 '<button type="button" class="fh-del-btn" data-fh-del="' + esc(h.id) + '">解绑</button>' +
+'</div>' +
+'<div class="fh-edit-panel" data-fh-edit-panel="' + esc(h.id) + '" hidden>' +
+'<div class="fh-edit-grid">' +
+'<label class="fh-edit-field"><span>投入本金 (¥)</span>' +
+'<input type="number" class="fh-edit-input" step="0.01" min="0" inputmode="decimal" data-fh-edit-cost="' + esc(h.id) + '" value="' + esc(isPriv ? '' : String(h.cost)) + '"' + (isPriv ? ' placeholder="留空保留"' : '') + '>' +
+'</label>' +
+'<label class="fh-edit-field"><span>当前市值 (¥)</span>' +
+'<input type="number" class="fh-edit-input" step="0.01" min="0.01" inputmode="decimal" data-fh-edit-val="' + esc(h.id) + '" value="' + esc(isPriv ? '' : String(val)) + '"' + (isPriv ? ' placeholder="留空保留"' : '') + '>' +
+'</label>' +
+'</div>' +
+'<div class="fh-edit-actions">' +
+(isPriv ? '<span class="muted small">留空则保持原值</span><span class="spacer"></span>' : '') +
+'<button type="button" class="btn btn-sm" data-fh-edit-cancel="' + esc(h.id) + '">取消</button>' +
+'<button type="button" class="btn btn-primary btn-sm" data-fh-edit-save="' + esc(h.id) + '">保存</button>' +
+'</div>' +
 '</div>' +
 '</div>';
 }).join('');
@@ -13173,6 +13188,86 @@ return list;
 }
 function bindListControls(){
 if (!listWrap) return;
+listWrap.querySelectorAll('[data-fh-edit]').forEach(function(btn){
+btn.addEventListener('click', function(){
+var hid = btn.getAttribute('data-fh-edit');
+var panel = listWrap.querySelector('[data-fh-edit-panel="' + hid + '"]');
+if (!panel) return;
+var opening = panel.hidden;
+panel.hidden = !opening;
+btn.setAttribute('aria-expanded', opening ? 'true' : 'false');
+btn.textContent = opening ? '收起' : '编辑';
+});
+});
+listWrap.querySelectorAll('[data-fh-edit-cancel]').forEach(function(btn){
+btn.addEventListener('click', function(){
+var hid = btn.getAttribute('data-fh-edit-cancel');
+var panel = listWrap.querySelector('[data-fh-edit-panel="' + hid + '"]');
+var toggle = listWrap.querySelector('[data-fh-edit="' + hid + '"]');
+if (panel) panel.hidden = true;
+if (toggle){
+toggle.setAttribute('aria-expanded', 'false');
+toggle.textContent = '编辑';
+}
+});
+});
+listWrap.querySelectorAll('[data-fh-edit-save]').forEach(function(btn){
+btn.addEventListener('click', async function(){
+var hid = btn.getAttribute('data-fh-edit-save');
+var costInp = listWrap.querySelector('[data-fh-edit-cost="' + hid + '"]');
+var valInp = listWrap.querySelector('[data-fh-edit-val="' + hid + '"]');
+var isPriv = typeof privacyOn !== 'undefined' && privacyOn;
+var rawCost = costInp ? String(costInp.value || '').trim() : '';
+var rawVal = valInp ? String(valInp.value || '').trim() : '';
+if (isPriv && rawCost === '' && rawVal === ''){
+var p = listWrap.querySelector('[data-fh-edit-panel="' + hid + '"]');
+var t = listWrap.querySelector('[data-fh-edit="' + hid + '"]');
+if (p) p.hidden = true;
+if (t){ t.setAttribute('aria-expanded', 'false'); t.textContent = '编辑'; }
+return;
+}
+var nextCost = null;
+if (rawCost !== '' || !isPriv){
+var cNum = Number(rawCost);
+if (rawCost === '' || !validMoney(cNum) || cNum < 0 || cNum > 1e8){
+alert('投入本金格式无效，请核对到分');
+return;
+}
+nextCost = +cNum.toFixed(2);
+}
+var nextVal = null;
+if (rawVal !== '' || !isPriv){
+var vNum = Number(rawVal);
+if (rawVal === '' || !validMoney(vNum) || vNum <= 0 || vNum > 1e8){
+alert('当前市值格式无效，请核对到分');
+return;
+}
+nextVal = +vNum.toFixed(2);
+}
+btn.disabled = true;
+try {
+var saved = await persistEdit(function(list){
+var holding = list.find(function(item){ return item.id === hid; });
+if (!holding) throw Error('持仓已变化，请重新打开后再修改');
+if (nextCost !== null) holding.cost = nextCost;
+if (nextVal !== null){
+var oldVal = +(holding.shares * holding.lastNav).toFixed(2);
+if (isPriv || Math.abs(nextVal - oldVal) >= 0.01){
+holding.shares = +(nextVal / holding.lastNav).toFixed(4);
+}
+}
+return list;
+});
+if (!saved || closed) return;
+listWrap.innerHTML = renderListHtml();
+bindListControls();
+if (typeof renderOverview === 'function') renderOverview();
+updateValuationRefreshBtn();
+} finally {
+if (!closed) btn.disabled = false;
+}
+});
+});
 listWrap.querySelectorAll('[data-fh-del]').forEach(function(btn){
 btn.addEventListener('click', async function(){
 var delId = btn.getAttribute('data-fh-del');
