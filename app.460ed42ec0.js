@@ -1807,6 +1807,153 @@ if (typeof ledRefreshPopup === 'function') ledRefreshPopup();
 }
 ;
 var charts = {};
+function jzRgba(c, a){
+if (typeof c !== 'string') return c;
+var m = /^#([0-9a-f]{6})$/i.exec(c);
+if (!m && (m = /^#([0-9a-f])([0-9a-f])([0-9a-f])$/i.exec(c))) m = [0, m[1]+m[1]+m[2]+m[2]+m[3]+m[3]];
+if (m){
+var n = parseInt(m[1], 16);
+return 'rgba(' + (n >> 16 & 255) + ',' + (n >> 8 & 255) + ',' + (n & 255) + ',' + a + ')';
+}
+m = /^rgba?\(([^)]+)\)/i.exec(c);
+if (m){ var p = m[1].split(','); return 'rgba(' + p[0].trim() + ',' + p[1].trim() + ',' + p[2].trim() + ',' + a + ')'; }
+return c;
+}
+function jzAreaGrad(color, top){
+return function(ctx){
+var chart = ctx.chart, area = chart.chartArea;
+if (!area) return jzRgba(color, .1);
+var g = chart.ctx.createLinearGradient(0, area.top, 0, area.bottom);
+g.addColorStop(0, jzRgba(color, top));
+g.addColorStop(1, jzRgba(color, 0));
+return g;
+};
+}
+function jzBarGrad(color){
+return function(ctx){
+var chart = ctx.chart, area = chart.chartArea;
+if (!area) return color;
+var g = chart.ctx.createLinearGradient(0, area.top, 0, area.bottom);
+g.addColorStop(0, color);
+g.addColorStop(1, jzRgba(color, .5));
+return g;
+};
+}
+var jzCenterPlugin = {id:'jzCenter', afterDraw:function(chart){
+var meta = chart.getDatasetMeta(0), ds = chart.data.datasets[0];
+if (!meta || !meta.data.length || !ds) return;
+var arc = meta.data[0], r = arc.innerRadius;
+if (!(r >= 30)) return;
+var oc = chart.options.plugins && chart.options.plugins.jzCenter;
+if (oc){
+var octx = chart.ctx, fam = Chart.defaults.font.family, vs = Math.min(26, r * .42), vt = String(oc.value);
+octx.save();
+octx.textAlign = 'center'; octx.textBaseline = 'middle';
+do { octx.font = '700 ' + vs + 'px ' + fam; vs -= 1; } while (vs > 10 && octx.measureText(vt).width > r * 1.5);
+octx.fillStyle = cssv('--ink', '#111');
+octx.fillText(vt, arc.x, arc.y - r * .26);
+octx.font = '500 11px ' + fam;
+octx.fillStyle = cssv('--ink-faint', 'rgba(60,60,67,.45)');
+octx.fillText(oc.label, arc.x, arc.y - r * .6);
+octx.restore();
+return;
+}
+var total = ds.data.reduce(function(s, v){ return s + (+v || 0); }, 0);
+if (!(total > 0)) return;
+var act = chart.getActiveElements(), i = act.length ? act[0].index : -1;
+var label = i >= 0 ? chart.data.labels[i] : '合计';
+var val = i >= 0 ? ds.data[i] : total;
+var ctx = chart.ctx, family = Chart.defaults.font.family;
+var text = moneyShort(val), size = Math.min(20, r * .34);
+ctx.save();
+ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+do { ctx.font = '700 ' + size + 'px ' + family; size -= 1; } while (size > 9 && ctx.measureText(text).width > r * 1.55);
+ctx.fillStyle = cssv('--ink', '#111');
+ctx.fillText(text, arc.x, arc.y + (i >= 0 ? -2 : 3));
+ctx.font = '500 11px ' + family;
+ctx.fillStyle = cssv('--ink-faint', 'rgba(60,60,67,.45)');
+ctx.fillText(label, arc.x, arc.y - r * .38);
+if (i >= 0){
+ctx.fillText(Math.round(val / total * 100) + '%', arc.x, arc.y + r * .38);
+}
+ctx.restore();
+}};
+var jzCrosshairPlugin = {id:'jzCrosshair', afterDatasetsDraw:function(chart){
+var act = chart.getActiveElements();
+if (!act.length || !chart.chartArea) return;
+var x = act[0].element.x, a = chart.chartArea, ctx = chart.ctx;
+ctx.save();
+ctx.beginPath();
+ctx.setLineDash([3, 4]);
+ctx.lineWidth = 1;
+ctx.strokeStyle = cssv('--ink-faint', 'rgba(60,60,67,.45)');
+ctx.moveTo(x, a.top); ctx.lineTo(x, a.bottom);
+ctx.stroke();
+ctx.restore();
+}};
+function jzPolish(cfg){
+var o = cfg.options = cfg.options || {};
+o.plugins = o.plugins || {};
+var tt = o.plugins.tooltip = o.plugins.tooltip || {};
+if (tt.enabled === false) return cfg;
+if (tt.padding === undefined) tt.padding = 12;
+if (tt.cornerRadius === undefined || tt.cornerRadius < 12) tt.cornerRadius = 12;
+if (tt.usePointStyle === undefined) tt.usePointStyle = true;
+if (tt.boxPadding === undefined) tt.boxPadding = 6;
+if (tt.caretSize === undefined) tt.caretSize = 5;
+if (tt.backgroundColor === undefined) tt.backgroundColor = cssv('--tooltip', 'rgba(0,0,0,.82)');
+var legend = o.plugins.legend;
+if (legend && legend.display !== false){
+legend.labels = legend.labels || {};
+legend.labels.usePointStyle = true;
+legend.labels.pointStyle = 'circle';
+legend.labels.boxWidth = 8;
+legend.labels.boxHeight = 8;
+}
+var plugins = cfg.plugins = cfg.plugins || [];
+var sets = cfg.data && cfg.data.datasets || [];
+var lines = 0;
+sets.forEach(function(ds){ if ((ds.type || cfg.type) === 'line' && ds.fill !== false) lines++; });
+sets.forEach(function(ds, di){
+var kind = ds.type || cfg.type;
+if (kind === 'line'){
+if (ds.fill === false) return;
+var c = typeof ds.borderColor === 'string' ? ds.borderColor : cssv('--primary', '#0071e3');
+ds.fill = true;
+ds.backgroundColor = jzAreaGrad(c, lines > 1 ? .22 : .3);
+ds.borderWidth = 2.5;
+ds.tension = .4;
+ds.borderCapStyle = ds.borderJoinStyle = 'round';
+var last = (ds.data || []).length - 1;
+ds.pointRadius = lines > 1 ? 0 : function(p){ return p.dataIndex === last ? 4 : 0; };
+ds.pointHoverRadius = 5;
+ds.pointBackgroundColor = c;
+ds.pointBorderColor = cssv('--surface-solid', '#fff');
+ds.pointBorderWidth = 2;
+ds.pointHoverBorderWidth = 2;
+} else if (kind === 'bar'){
+if (typeof ds.backgroundColor === 'string'){
+var horizontal = o.indexAxis === 'y';
+if (!horizontal) ds.backgroundColor = jzBarGrad(ds.backgroundColor);
+}
+ds.borderRadius = 7;
+ds.borderSkipped = false;
+} else if (kind === 'doughnut'){
+ds.borderRadius = 8;
+ds.borderWidth = 0;
+ds.spacing = 3;
+ds.hoverOffset = 8;
+}
+});
+if (cfg.type === 'doughnut'){
+o.cutout = '72%';
+o.layout = Object.assign({padding:10}, o.layout);
+plugins.push(jzCenterPlugin);
+} else if (cfg.type === 'line'){
+plugins.push(jzCrosshairPlugin);
+}
+return cfg;
+}
 function draw(id, cfg){
 var el = document.getElementById(id);
 if (!el || typeof Chart === 'undefined') return;
@@ -1826,6 +1973,7 @@ cPriv._jzPrivacy = true;
 charts[id] = cPriv;
 return;
 }
+cfg = jzPolish(cfg);
 var prevAxis = prev && prev.options && prev.options.indexAxis || 'x';
 var nextAxis = cfg.options && cfg.options.indexAxis || 'x';
 if (prev && !prev._jzPrivacy && prev.canvas === el &&
@@ -1856,7 +2004,7 @@ var ink = cssv('--ink-soft', 'rgba(60,60,67,.7)');
 var gridLine = cssv('--grid-line', 'rgba(0,0,0,.06)');
 var tip = cssv('--tooltip', 'rgba(0,0,0,.82)');
 var catAxis = {grid:{display:false}, ticks:{font:{size:11}, color:ink}, border:{display:false}};
-var numAxis = {grid:{color:gridLine}, border:{display:false},
+var numAxis = {grid:{color:gridLine, drawTicks:false}, border:{display:false, dash:[4,4]},
 ticks:{font:{size:11}, color:ink,
 callback:function(v){ return privacyOn ? '' : (Math.abs(v)>=10000 ? (v/10000)+'万' : v); }}};
 var timeAxis = {grid:{display:false}, border:{display:false},
@@ -2607,19 +2755,32 @@ tooltip:{callbacks:{label:function(c){ return c.label + '：' + money(c.parsed);
 draw('c-ov-comp', {type:'doughnut', data:{labels:['暂无数据'], datasets:[{data:[1], backgroundColor:[cssv('--fill-hover','#e5e7eb')], borderWidth:0}]},
 options:{responsive:true, maintainAspectRatio:false, cutout:'62%', plugins:{legend:{display:false}, tooltip:{enabled:false}}}});
 }
-var pts = series.slice(-24);
+var netRange = lsGet('jz_ov_net_range') || '90';
+var netSeg = document.getElementById('ov-net-seg');
+if (netSeg) selectSegment(netSeg, 'id', netRange);
+var pts = series;
+if (netRange !== '0'){
+var netCut = shiftDate(today(), -(+netRange));
+pts = series.filter(function(p){ return p.date >= netCut; });
+if (pts.length < 2) pts = series.slice(-2);
+}
+var netWide = netRange === '0' || +netRange > 180;
 if (pts.length >= 2){
+var netOpts = baseOpts({plugins:{legend:{display:false}}});
+netOpts.plugins.tooltip.callbacks.title = function(items){
+var p = items.length && pts[items[0].dataIndex];
+return p ? p.date : '';
+};
 draw('c-ov-net', {
 type: 'line',
 data: {
-labels: pts.map(function(p){ return p.date.slice(5); }),
+labels: pts.map(function(p){ return p.date.slice(netWide ? 2 : 5); }),
 datasets: [{
 label: '净资产', data: pts.map(function(p){ return p.net; }),
-borderColor: cssv('--primary','#0071e3'), backgroundColor: lineFill(),
-fill: !isDarkTheme(), tension: .3, pointRadius: 2, pointHoverRadius: 4, borderWidth: 2
+borderColor: cssv('--primary','#0071e3')
 }]
 },
-options: baseOpts({plugins:{legend:{display:false}}})
+options: netOpts
 });
 } else {
 draw('c-ov-net', {type:'line', data:{labels:[], datasets:[]},
@@ -3313,7 +3474,14 @@ datasets: [
 {label:'收入', data: incs, backgroundColor:cssv('--green','#34c759'), maxBarThickness:18, borderRadius:4}
 ]
 },
-options: baseOpts({plugins:{legend:{display:true, position:'top', align:'end',
+options: baseOpts({
+onHover: function(evt, els){ if (evt.native && evt.native.target) evt.native.target.style.cursor = els.length ? 'pointer' : 'default'; },
+onClick: function(evt, els){
+if (!els || !els.length || !months[els[0].index]) return;
+ledEl('led-month').value = months[els[0].index];
+renderLedger();
+},
+plugins:{legend:{display:true, position:'top', align:'end',
 labels:{boxWidth:8, boxHeight:8, font:{size:11}, color:cssv('--ink-soft','rgba(60,60,67,.7)')}}}})
 });
 ledFillFilterSelects();
@@ -4233,7 +4401,7 @@ type: 'bar',
 data: {
 labels: days,
 datasets: [
-{label:'每日支出', data: vals, backgroundColor:'rgba(0,113,227,.72)',
+{label:'每日支出', data: vals, backgroundColor:cssv('--primary','#0066cc'),
 borderRadius:3, maxBarThickness:16, order:2},
 {label:'日均', type:'line', data: days.map(function(){ return Math.round(avg30*100)/100; }),
 borderColor:'#ff9500', borderWidth:1.5, borderDash:[4,4],
@@ -4306,6 +4474,7 @@ backgroundColor: areaGrad('255,59,48')}
 options: expOpt
 });
 cpRender();
+if (typeof renderAnalysisExtras === 'function') renderAnalysisExtras();
 if (typeof renderMonthlyBill === 'function') renderMonthlyBill();
 if (typeof renderHeatmap === 'function') renderHeatmap();
 if (typeof renderTagPanel === 'function') renderTagPanel();
@@ -4313,11 +4482,13 @@ if (typeof renderWishlist === 'function') renderWishlist();
 }
 ;
 var CHANGELOG = [
+{v:'212', date:'2026-12-16', items:[
+'图表全面升级：渐变填充折线、圆角柱状图、环形图中心显示合计，点按某段查看名称、金额与占比',
+'净资产趋势可切换 30 天 / 90 天 / 1 年 / 全部，点柱状图可直接跳到对应账期',
+'新增预算仪表盘、星期消费节奏雷达图和支出分类矩形图（隐私模式下不显示）'
+]},
 {v:'211', date:'2026-12-16', items:[
 '移除基金持仓管理、行情接口与自动涨跌估值功能，保留基金账户手动更新最新市值'
-]},
-{v:'210', date:'2026-12-14', items:[
-'移除快速记一笔里的剪贴板读取与粘贴提示，打开更清爽'
 ]}
 ];
 ;
@@ -7118,7 +7289,8 @@ money(safeRem) + '</b>（日均 ' + money(Math.max(0, safeRem / left)) + '）';
 } else {
 bdSummary = '还剩 <b>' + money(remain) + '</b> · 剩余 ' + left + ' 天，日均可花 ' + money(remain / left);
 }
-html += '<div class="bd-row bd-main ' + bdLevel(r) + '"><div class="bd-top"><span class="nm">总预算</span>' +
+html += (privacyOn ? '' : '<div class="bd-gauge"><canvas id="c-bd-gauge" role="img" aria-label="总预算使用进度仪表"></canvas></div>') +
+'<div class="bd-row bd-main ' + bdLevel(r) + '"><div class="bd-top"><span class="nm">总预算</span>' +
 '<span class="amt">' + money(m.expense) + ' / ' + money(b.total) + '</span></div>' + bdBar(r) +
 '<div class="bd-sum">' + bdSummary + '</div></div>';
 }
@@ -7134,6 +7306,23 @@ catIcon(c) + ' ' + esc(c) + '</span><span class="amt">' + money(spent) + ' / ' +
 }).join('') + '</div>';
 }
 body.innerHTML = html;
+if (b.total > 0 && !privacyOn){
+var gr = m.expense / b.total;
+draw('c-bd-gauge', {
+type: 'doughnut',
+data: {labels: ['已用', '剩余'], datasets: [{
+data: [Math.min(m.expense, b.total), Math.max(0, b.total - m.expense)],
+backgroundColor: [gr >= 1 ? cssv('--red', '#ff3b30') : (gr >= .8 ? '#ff9500' : cssv('--primary', '#0066cc')),
+cssv('--fill', '#e5e7eb')]
+}]},
+options: {responsive: true, maintainAspectRatio: false, circumference: 180, rotation: -90,
+plugins: {legend: {display: false}, jzCenter: {label: '已用', value: Math.round(gr * 100) + '%'},
+tooltip: {callbacks: {label: function(c){ return c.label + '：' + money(c.parsed); }}}}}
+});
+} else if (charts['c-bd-gauge']){
+charts['c-bd-gauge'].destroy();
+delete charts['c-bd-gauge'];
+}
 if (note) note.textContent = periodAxisLabel(key);
 }
 function openBudgetModal(){
@@ -7663,6 +7852,11 @@ ledRefreshPopup();
 ACTIONS['ob-add-acct'] = function(){ openAccountModal(); };
 ACTIONS['ob-demo'] = function(){ return loadDemo(); };
 ACTIONS['theme-mode'] = function(id){ setThemeMode(id); };
+ACTIONS['ov-net-range'] = function(id){
+if (['30', '90', '365', '0'].indexOf(id) < 0) return;
+lsSet('jz_ov_net_range', id);
+renderOverviewSummary();
+};
 ACTIONS['palette-swatch'] = function(id){ pickPaletteColor(id, false); };
 ACTIONS['palette-native'] = function(){
 var el = document.getElementById('palette-native');
@@ -8096,6 +8290,115 @@ return;
 openModal(title, html, function(){ return true; }, '关闭', true);
 var mask = document.getElementById('modal-mask');
 if (mask) mask.tagDetail = {kind:'tag', key:tag, limit:limit};
+}
+;
+var WEEK_LABELS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+function anaWeekRadar(){
+var note = document.getElementById('ana-week-note');
+if (privacyOn){
+if (note) note.textContent = '近 90 天 · ' + PRIVACY_MASK;
+draw('c-ana-week', {type:'bar'});
+return;
+}
+var t0 = today(), from = shiftDate(t0, -89);
+var sums = [0, 0, 0, 0, 0, 0, 0], days = [0, 0, 0, 0, 0, 0, 0];
+function weekIdx(iso){
+var p = iso.split('-');
+return (new Date(+p[0], +p[1] - 1, +p[2]).getDay() + 6) % 7;
+}
+for (var i = 0; i < 90; i++) days[weekIdx(shiftDate(from, i))]++;
+var rows = spendIn(from, t0);
+rows.forEach(function(t){ sums[weekIdx(t.date)] += t.amount || 0; });
+var avgs = sums.map(function(s, k){ return days[k] ? Math.round(s / days[k] * 100) / 100 : 0; });
+var peak = 0;
+avgs.forEach(function(v, k){ if (v > avgs[peak]) peak = k; });
+if (!rows.length){
+if (note) note.textContent = '近 90 天还没有支出记录';
+draw('c-ana-week', {type:'radar', data:{labels:[], datasets:[]}, options:{
+responsive:true, maintainAspectRatio:false, scales:{r:{display:false}},
+plugins:{legend:{display:false}, tooltip:{enabled:false},
+title:{display:true, text:'近 90 天还没有支出记录', color:cssv('--ink-faint', 'rgba(60,60,67,.45)'),
+font:{size:12, weight:'400'}}}}});
+return;
+}
+if (note) note.textContent = '近 90 天 · ' + WEEK_LABELS[peak] + '平均最高 ' + money(avgs[peak]);
+var color = cssv('--primary', '#0066cc');
+var grid = cssv('--grid-line', 'rgba(0,0,0,.08)');
+draw('c-ana-week', {
+type: 'radar',
+data: {
+labels: WEEK_LABELS,
+datasets: [{
+label: '日均支出', data: avgs,
+borderColor: color, backgroundColor: jzRgba(color, .2), borderWidth: 2.5,
+pointRadius: 3, pointHoverRadius: 6, pointBackgroundColor: color,
+pointBorderColor: cssv('--surface-solid', '#fff'), pointBorderWidth: 2
+}]
+},
+options: {
+responsive: true, maintainAspectRatio: false,
+scales: {r: {beginAtZero: true, ticks: {display: false}, grid: {color: grid}, angleLines: {color: grid},
+pointLabels: {font: {size: 12, weight: '500'}, color: cssv('--ink-soft', 'rgba(60,60,67,.7)')}}},
+plugins: {legend: {display: false},
+tooltip: {callbacks: {label: function(c){ return '平均每' + c.label.slice(1) + '：' + money(c.parsed.r); }}}}
+}
+});
+}
+function treemapSplit(items, x, y, w, h, out){
+if (items.length === 1){ out.push({it: items[0], x: x, y: y, w: w, h: h}); return; }
+var total = items.reduce(function(s, v){ return s + v.v; }, 0), acc = 0, k = 0;
+while (k < items.length - 1 && acc + items[k].v < total / 2){ acc += items[k].v; k++; }
+if (k === 0){ acc = items[0].v; k = 1; }
+var left = items.slice(0, k), right = items.slice(k), f = acc / total;
+if (w >= h){
+treemapSplit(left, x, y, w * f, h, out);
+treemapSplit(right, x + w * f, y, w * (1 - f), h, out);
+} else {
+treemapSplit(left, x, y, w, h * f, out);
+treemapSplit(right, x, y + h * f, w, h * (1 - f), out);
+}
+}
+function anaTreemap(){
+var box = document.getElementById('ana-tree'), note = document.getElementById('ana-tree-note');
+if (!box) return;
+if (privacyOn){
+box.innerHTML = '<div class="ana-tree-empty">隐私模式已隐藏图表</div>';
+if (note) note.textContent = '近 30 天 · ' + PRIVACY_MASK;
+return;
+}
+var t0 = today(), excl = getDailyExcl();
+var rows = spendIn(shiftDate(t0, -29), t0).filter(function(t){ return !excl[t.id]; });
+var byCat = {};
+rows.forEach(function(t){ var c = t.category || '其他'; byCat[c] = (byCat[c] || 0) + (t.amount || 0); });
+var total = rows.reduce(function(s, t){ return s + (t.amount || 0); }, 0);
+if (!rows.length || !(total > 0)){
+box.innerHTML = '<div class="ana-tree-empty">近 30 天还没有支出记录</div>';
+if (note) note.textContent = '';
+return;
+}
+var items = Object.keys(byCat).map(function(c){ return {cat: c, v: byCat[c]}; })
+.sort(function(a, b){ return b.v - a.v; });
+if (items.length > 9){
+var rest = items.slice(8).reduce(function(s, it){ return s + it.v; }, 0);
+items = items.slice(0, 8).concat([{cat: '其他分类', v: rest, merged: true}]);
+}
+var tiles = [];
+treemapSplit(items, 0, 0, 100, 100, tiles);
+box.innerHTML = tiles.map(function(t){
+var pct = Math.round(t.it.v / total * 100);
+var color = t.it.merged ? '#8e8e93' : catColor(t.it.cat);
+var roomy = t.w > 16 && t.h > 24;
+return '<div class="ana-tree-tile" style="left:' + t.x + '%;top:' + t.y + '%;width:' + t.w + '%;height:' + t.h + '%"' +
+' title="' + esc(t.it.cat) + '：' + esc(money(t.it.v)) + '（' + pct + '%）">' +
+'<div style="background:' + color + '">' +
+(roomy ? '<span class="ana-tree-name">' + esc(t.it.cat) + '</span><span class="ana-tree-pct">' + pct + '%</span>' : '') +
+'</div></div>';
+}).join('');
+if (note) note.textContent = '近 30 天 · 共 ' + money(total);
+}
+function renderAnalysisExtras(){
+anaWeekRadar();
+anaTreemap();
 }
 ;
 function assessWish(price, monthly, spendable){
