@@ -573,8 +573,11 @@ if (t.date <= t0) applyTx(bal, t);
 return bal;
 }
 function currentBalances(){
-var c = cache();
-if (!c.balances) c.balances = computeBalances();
+var c = cache(), t0 = today();
+if (!c.balances || c.balDate !== t0){
+c.balDate = t0;
+c.balances = computeBalances();
+}
 return c.balances;
 }
 function netOf(bal){
@@ -586,9 +589,9 @@ if (a.type === 'liability') liab += v; else assets += v;
 return {assets: assets, liab: liab, net: assets - liab};
 }
 function buildSeries(){
-var c = cache();
-if (c.series) return c.series;
-var t0 = today();
+var c = cache(), t0 = today();
+if (c.series && c.seriesDate === t0) return c.series;
+c.seriesDate = t0;
 var byDate = {};
 allTx().forEach(function(t){
 (byDate[t.date] = byDate[t.date] || []).push(t);
@@ -792,7 +795,11 @@ if (!rule || !rule.versions || !rule.versions.length) return '';
 var t0 = today();
 var from = afterToday ? shiftDate(t0, 1) : t0;
 var lastStart = rule.versions[rule.versions.length - 1].effectiveFrom;
-var dates = projectRuleDates(rule.versions, from, shiftDate(lastStart > from ? lastStart : from, 370), rule.ruleId, skipMap(), 1);
+var base = lastStart > from ? lastStart : from;
+var skips = skipMap(), prefix = (rule.ruleId || 'default') + '|', skipCount = 0;
+Object.keys(skips).forEach(function(k){ if (k.indexOf(prefix) === 0) skipCount++; });
+var span = 370 * (1 + Math.min(skipCount, 20));
+var dates = projectRuleDates(rule.versions, from, shiftDate(base, span), rule.ruleId, skips, 1);
 return dates[0] || '';
 }
 function nthRuleChargeDate(cfg, anchorIso, fromIso, count){
@@ -841,16 +848,17 @@ if (c.upcoming && c.upcoming.key === key) return c.upcoming.val;
 var from = shiftDate(t0, 1);
 if (from < b.from) from = b.from;
 if (from > b.to){
-var empty = {fixedTotal:0, dcaTotal:0, manualTotal:0, nonDailyManual:0, total:0, items:[]};
+var empty = {fixedTotal:0, nonDailyFixed:0, dcaTotal:0, manualTotal:0, nonDailyManual:0, total:0, items:[]};
 c.upcoming = {key:key, val:empty};
 return empty;
 }
-var skips = skipMap(), items = [], fixedTotal = 0, dcaTotal = 0;
+var skips = skipMap(), items = [], fixedTotal = 0, nonDailyFixed = 0, dcaTotal = 0;
 groupRuleVersions(db.fixed, 'default').forEach(function(r){
 projectRuleDates(r.versions, from, b.to, r.ruleId, skips, 0, function(dt, cur){
 var acc = accountById(cur.accountId);
 if (!acc) return;
 fixedTotal += cur.amount;
+if (roleOf(acc) !== 'daily') nonDailyFixed += cur.amount;
 items.push({
 date:dt, kind:AUTO_KIND.FIXED, ruleId:r.ruleId, amount:cur.amount,
 label:cur.note || (cur.category + '固定支出'), category:cur.category || '其他',
@@ -887,6 +895,7 @@ return b.amount - a.amount;
 });
 var val = {
 fixedTotal: Math.round(fixedTotal * 100) / 100,
+nonDailyFixed: Math.round(nonDailyFixed * 100) / 100,
 dcaTotal: Math.round(dcaTotal * 100) / 100,
 manualTotal: Math.round(manualTotal * 100) / 100,
 nonDailyManual: Math.round(nonDailyManual * 100) / 100,
@@ -1017,7 +1026,7 @@ remainingDaily += Math.max(0, (weekend ? weekendRate : workdayRate) - (plannedBy
 }
 var estDailyTotal = Math.round(remainingDaily * 100) / 100;
 var estTotalRemaining = Math.round((upcoming.total + estDailyTotal) * 100) / 100;
-var safeSpendable = Math.round((dailySum - upcoming.total + upcoming.nonDailyManual) * 100) / 100;
+var safeSpendable = Math.round((dailySum - upcoming.total + upcoming.nonDailyManual + (upcoming.nonDailyFixed || 0)) * 100) / 100;
 var safeDaily = Math.round((safeSpendable / leftDays) * 100) / 100;
 var projectedEndBalance = Math.round((safeSpendable - estDailyTotal) * 100) / 100;
 var estDailyAvg = Math.round((estDailyTotal / leftDays) * 100) / 100;
@@ -1638,10 +1647,11 @@ dlg.style.transform = 'translateY(' + offset + 'px)';
 mask.style.opacity = String(Math.max(0.2, 1 - offset / (dlgH * 1.15)));
 if (e.cancelable) e.preventDefault();
 }
-function finishDrag(){
+function finishDrag(e){
 unbindMove();
 if (!tracking) return;
 var wasDragging = dragging;
+var cancelled = e && e.type === 'touchcancel';
 tracking = false;
 dragging = false;
 if (!wasDragging) return;
@@ -1649,7 +1659,7 @@ var dy = Math.max(0, lastY - startY);
 var dt = Math.max(1, lastT - prevT);
 var vy = (lastY - prevY) / dt;
 var threshold = Math.min(120, dlgH * 0.28);
-if (dy > threshold || (vy > 0.5 && dy > 36)){
+if (!cancelled && (dy > threshold || (vy > 0.5 && dy > 36))){
 haptic(8);
 clearInline();
 closeModal();
@@ -4122,10 +4132,11 @@ curOffset = Math.round(raw);
 setOffset(row, curOffset);
 if (e.cancelable) e.preventDefault();
 }
-function finishSwipe(){
+function finishSwipe(e){
 unbindMove();
 if (!tracking || !row) return;
 var wasSwiping = swiping;
+var cancelled = e && e.type === 'touchcancel';
 var r = row;
 tracking = false;
 swiping = false;
@@ -4133,7 +4144,7 @@ row = null;
 if (!wasSwiping) return;
 suppressClickUntil = Date.now() + 260;
 r.classList.remove('is-swiping');
-if (curOffset >= SWIPE_W * 0.45){
+if (!cancelled && curOffset >= SWIPE_W * 0.45){
 r.classList.add('is-swiped');
 setOffset(r, SWIPE_W);
 openRow = r;
@@ -4512,15 +4523,15 @@ if (typeof renderWishlist === 'function') renderWishlist();
 }
 ;
 var CHANGELOG = [
+{v:'214', date:'2026-12-16', items:[
+'修复非日常账户固定支出误扣日常可用余额、跨零点挂起后余额曲线缓存未刷新、以及年度规则跳过下一期后无法推算下一年扣款日的问题',
+'修复一句话拆账把“10元2斤”“15元2杯”等数量误拆成小数、新增 #标签 点击后丢失、以及归档账户后撤销提示未弹出的问题',
+'加固云端合账与本地存储（避免大体积 Gist 拉取跨域失败、新建固定规则误触发同步删除、合账覆盖空起始日），并修复手势中断误触与检查更新超时问题'
+]},
 {v:'213', date:'2026-12-16', items:[
 '修复总览净资产区间切换不刷新、空月环形图残留合计读数等问题；分析页支出分类矩形图支持直接点击查看近 30 天明细',
 '完善深色模式下的折线渐变填充与标签对比度，优化左滑删除、列表滚动与自定义调色盘拖拽流畅度',
 '全面加固隐私模式（切换隐藏时自动关闭敏感弹窗、隐藏心愿单价格与洞察涨跌方向），并提升 iOS 后台切回后的本地数据库稳定性与云同步防重入保护'
-]},
-{v:'212', date:'2026-12-16', items:[
-'图表全面升级：渐变填充折线、圆角柱状图、环形图中心显示合计，点按某段查看名称、金额与占比',
-'净资产趋势可切换 30 天 / 90 天 / 1 年 / 全部，点柱状图可直接跳到对应账期',
-'新增预算仪表盘、星期消费节奏雷达图和支出分类矩形图（隐私模式下不显示）'
 ]}
 ];
 ;
@@ -4596,11 +4607,14 @@ if (finished) return;
 if (!reg.installing && !reg.waiting) await reg.update();
 if (finished) return;
 worker = reg.installing || reg.waiting;
+var targetUrl = new URL('sw.js?v=' + srv, location.href).href;
 if (worker){
 worker.addEventListener('statechange', observe);
 observe();
-} else if (sw.controller && sw.controller.scriptURL === new URL('sw.js?v=' + srv, location.href).href){
+} else if ((sw.controller && sw.controller.scriptURL === targetUrl) || (reg.active && reg.active.scriptURL === targetUrl)){
 activate();
+} else {
+fail('新版尚未就绪，请稍后重试。');
 }
 } catch(e){
 fail('更新未完成，请检查网络后重试。当前版本仍可使用。');
@@ -5077,10 +5091,10 @@ var name = t.type === 'expense' ? '支出' : t.type === 'income' ? '收入'
 var tail = (t.type !== 'transfer' && t.category) ? ' · ' + t.category : '';
 return name + ' ' + num(t.amount) + tail;
 }
-async function delTx(id, generation = ledgerGeneration){
+function delTx(id, generation = ledgerGeneration){
 var t = db.transactions.filter(function(x){ return x.id === id; })[0];
 if (!t) return;
-try {
+return submitOnce('del-tx:' + id, async function(){
 var deleted = await api('/api/transactions/' + id, {method:'DELETE', expectedGeneration:generation});
 if (typeof haptic === 'function') haptic(12);
 await refreshTransaction(deleted);
@@ -5095,7 +5109,7 @@ amount: t.amount, note: t.note, reimbursable: !!t.reimbursable
 }});
 await refreshTransaction(restored);
 });
-} catch(e){ alert.error(e.message); }
+}, alert.error);
 }
 async function delAutoTx(ruleId, date){
 if (!ruleId || !date) return;
@@ -6055,8 +6069,8 @@ refresh:async function(){
 if (sequence === modalSequence) closeModal();
 var afterClose = modalSequence;
 await reload();
-if (archived && afterClose === modalSequence && !modalOK && typeof showUndoToast === 'function'){
-showUndoToast('已归档「' + a.name + '」，历史流水已保留', function(){
+if (archived && afterClose === modalSequence && !modalOK && typeof showUndo === 'function'){
+showUndo('已归档「' + a.name + '」，历史流水已保留', function(){
 return saveLedger('/api/accounts/' + id, {method:'PUT', body:{archived:false}});
 });
 }
@@ -6808,8 +6822,9 @@ if (pos === st || s.slice(st, pos) === '.') return NaN;
 return parseFloat(s.slice(st, pos));
 }
 var res = parseAdd();
-if (pos !== n || !isFinite(res) || (/^[+-]?[\d.]+$/.test(s) && !validMoney(res))) return NaN;
-return Math.round(res * 100) / 100;
+if (pos !== n || !isFinite(res) || !validMoney(res)) return NaN;
+var rounded = Math.round(res * 100) / 100;
+return isFinite(rounded) && validMoney(rounded) ? rounded : NaN;
 }
 var _noteCache = {db:null, map:null};
 function noteIndex(){
@@ -6897,13 +6912,16 @@ function renderTagPicker(inputId, boxId, onChanged){
 var inp = document.getElementById(inputId), box = document.getElementById(boxId);
 if (!inp || !box) return;
 var tags = typeof allKnownTags === 'function' ? allKnownTags(8) : [];
-if (!tags.length){
+box._tagList = tags;
+box._tagOnChanged = onChanged;
+function paint(){
+var list = box._tagList || [];
+if (!list.length){
 box.innerHTML = '<span class="tag-picker-hint">备注支持 #标签（如 #旅行、#搬家），可在分析页按专项事件聚合统计</span>';
 return;
 }
-function paint(){
 var active = typeof extractTags === 'function' ? extractTags(inp.value) : [];
-box.innerHTML = '<span class="tag-picker-lab">标签</span>' + tags.map(function(t){
+box.innerHTML = '<span class="tag-picker-lab">标签</span>' + list.map(function(t){
 var on = active.indexOf(t) >= 0;
 return '<button type="button" class="tag-pick-chip' + (on ? ' on' : '') + '" data-pick-tag="' + esc(t) + '">#' + esc(t) + '</button>';
 }).join('');
@@ -6917,7 +6935,7 @@ if (!btn) return;
 var tag = btn.getAttribute('data-pick-tag');
 inp.value = toggleNoteTag(inp.value, tag);
 paint();
-if (typeof onChanged === 'function') onChanged();
+if (typeof box._tagOnChanged === 'function') box._tagOnChanged();
 });
 if (inp.addEventListener){
 inp.addEventListener('input', paint);
@@ -8938,6 +8956,7 @@ if (typeof privacyOn !== 'undefined' && privacyOn) return;
 try { localStorage.setItem(storageKey, JSON.stringify(Array.from(map.entries()))); } catch(e){}
 }
 return {
+get size(){ return map.size; },
 has:function(k){ return map.has(k); },
 get:function(k){ return map.get(k); },
 set:function(k, v){ rememberAiResult(map, k, v); persist(); },
@@ -9261,7 +9280,7 @@ syncSettings();
 });
 function cents(value){ return Math.round(value * 100); }
 function clearAiHistory(){
-var n = readings.size;
+var n = readings.size + forecasts.size;
 readings.clear();
 forecasts.clear();
 if (typeof expenseSearch !== 'undefined' && expenseSearch) n += (expenseSearch.forget() || 0);
@@ -9652,8 +9671,8 @@ var tenth = fraction && (/^\d$/.test(fraction) ? Number(fraction) : digits.index
 return String((100 * n + (tenth || 0) * (fractionUnit === '分' ? 1 : 10)) / 100) + '元';
 }
 function sentenceMoney(text){
-text = text.replace(/([零一二两三四五六七八九十百千万亿]+)(?:块钱|块|元)(?:([零一二两三四五六七八九\d])(角|毛|分)?)?/g, sentenceChinesePrice)
-.replace(/(\d+)(?:块|元)([零一二两三四五六七八九\d])(角|毛|分)?(?!\d)/g, sentenceChinesePrice);
+text = text.replace(/([零一二两三四五六七八九十百千万亿]+)(?:块钱|块|元)(?:([零一二两三四五六七八九\d])(?:(角|毛|分)|(?!\s*(?:[\d零一二两三四五六七八九十百千万亿]|杯|份|个|件|人|盒|瓶|张|公里|公斤|斤|克|两|月|日|号|点|次|天|只|条|支|袋|包|箱|套|双|本|把|根|颗|粒|片|段|趟|晚|年|周|小时|分钟|秒))))?/g, sentenceChinesePrice)
+.replace(/(\d+)(?:块|元)([零一二两三四五六七八九\d])(?:(角|毛|分)|(?!\s*(?:[\d零一二两三四五六七八九十百千万亿]|杯|份|个|件|人|盒|瓶|张|公里|公斤|斤|克|两|月|日|号|点|次|天|只|条|支|袋|包|箱|套|双|本|把|根|颗|粒|片|段|趟|晚|年|周|小时|分钟|秒)))/g, sentenceChinesePrice);
 var numbers = Array.from(text.matchAll(/[+-]?(?:\d+(?:\.\d+)?|\.\d+)/g));
 var prices = numbers.filter(function(m){
 return !/^\s*(?:杯|份|个|件|人|盒|瓶|张|公里|公斤|斤)/.test(text.slice(m.index + m[0].length));
@@ -9784,6 +9803,10 @@ alert.success('已记下 ' + items.length + ' 笔支出');
 }, '已记下 ' + items.length + ' 笔');
 return false;
 }, '确认记账');
+modalCleanup = function(){
+stopVoice();
+if (aiCtrl){ aiCtrl.abort(); aiCtrl = null; }
+};
 var source = document.getElementById('sentence-input'), preview = document.getElementById('sentence-rows');
 var status = document.getElementById('sentence-status'), ok = document.getElementById('modal-ok');
 var aiBtn = document.getElementById('sentence-ai-btn');
@@ -10391,7 +10414,7 @@ id: String(a.id || '').trim(),
 name: String(a.name || '').trim(),
 type: normAccType(a.type),
 initial_balance: round2(a.initial_balance),
-initial_date: padIso(a.initial_date || today()),
+initial_date: a.initial_date ? padIso(a.initial_date) : '',
 note: String(a.note || '').trim(),
 parent_account_id: String(a.parentAccountId || a.parent_account_id || '').trim(),
 archived: !!a.archived
@@ -11193,7 +11216,7 @@ var f = gist && gist.files && gist.files[fileName];
 if (!f) return {exists: false, sha: '', text: null, gistId: gid};
 var txt = f.content;
 if (f.truncated && f.raw_url){
-var rr = await timedFetch(f.raw_url, {method: 'GET', headers: ghHeaders(gToken)});
+var rr = await timedFetch(f.raw_url, {method: 'GET'});
 if (!rr.ok) throw new Error('读取 Gist 完整内容失败（HTTP ' + rr.status + '）');
 txt = await rr.text();
 }
@@ -11897,6 +11920,15 @@ if (ma){ recordTombstone('account', decodeURIComponent(ma[1])); return; }
 var tombs = loadTombstones();
 delete tombs['tx:' + result.id];
 saveTombstones(tombs);
+} else if (method === 'POST' && (cleanPath === '/api/fixed' || cleanPath === '/api/dca')){
+var body = opts && opts.body;
+if (typeof body === 'string'){ try { body = JSON.parse(body); } catch(e){ body = null; } }
+var savedRid = (result && result.ruleId) || (body && (body.ruleId || body.rule_id)) || '';
+if (savedRid){
+var rTombs = loadTombstones();
+var rKey = (cleanPath === '/api/fixed' ? 'fixed:' : 'dca:') + savedRid;
+if (rTombs[rKey]){ delete rTombs[rKey]; saveTombstones(rTombs); }
+}
 } else if (method === 'POST' && cleanPath === '/api/clear'){
 lsSet(TOMB_KEY, null);
 }

@@ -671,7 +671,7 @@ export function createLedgerStorage(window, rules, io = {}){
         tx.oncomplete = function(){
           resolve(transactionResult(tx, notified, tid ? 'edit' : 'insert', saved, saved));
         };
-        tx.onabort = function(){ reject(failure || tx.error || new Error('流水保存失败')); };
+        tx.onabort = function(){ reject(failure || abortError(tx.error, '流水保存失败')); };
       });
     });
   }
@@ -709,6 +709,8 @@ export function createLedgerStorage(window, rules, io = {}){
                 var old = byId.get(r.id);
                 return old && Object.keys(r).every(function (k) { return old[k] === r[k]; });
               })) throw new Error('此批次已保存，记录已有变化，请核对流水');
+              if (tx.previous.result) tx.objectStore('meta').put(tx.previous.result);
+              else tx.objectStore('meta').delete('revision');
               return;
             }
             var byAccount = new Map(accounts.result.map(function (a) { return [a.id, a]; }));
@@ -720,10 +722,11 @@ export function createLedgerStorage(window, rules, io = {}){
               }
               ledger.add(Object.assign({_seq: nextSeq(), created_at: new Date().toISOString()}, r));
             });
+            tx.objectStore('meta').put({k:'revision', value:tx.revision, seq:seq});
           } catch (e) { failure = e; tx.abort(); }
         };
         tx.oncomplete = function () { resolve({count: rows.length}); };
-        tx.onabort = function () { reject(failure || tx.error || new Error('批量记账失败')); };
+        tx.onabort = function () { reject(failure || abortError(tx.error, '批量记账失败')); };
       });
     });
   }
@@ -761,14 +764,23 @@ export function createLedgerStorage(window, rules, io = {}){
             if (prepared.every(function(p){
               var batches = existing.get(p.source.id);
               return batches && batches.length === 1 && batches[0] === d.batch_id;
-            })) return;
+            })){
+              if (tx.previous.result) tx.objectStore('meta').put(tx.previous.result);
+              else tx.objectStore('meta').delete('revision');
+              return;
+            }
             var conflicts = prepared.filter(function(p){
               var scope = billImportScope(index, p.date, p.type, p.amount, p.source);
               return existing.has(p.source.id) ||
                 JSON.stringify(billImportSnapshot(scope)) !== JSON.stringify(p.action.seen) ||
                 (p.action.target && !scope.some(function(r){ return r.id === p.action.target; }));
             }).map(function(p){ return p.source.id; });
-            if (conflicts.length){ result = {conflicts:conflicts}; return; }
+            if (conflicts.length){
+              if (tx.previous.result) tx.objectStore('meta').put(tx.previous.result);
+              else tx.objectStore('meta').delete('revision');
+              result = {conflicts:conflicts};
+              return;
+            }
 
             var byAccount = new Map(accounts.result.map(function(a){ return [a.id,a]; }));
             prepared.forEach(function(p,i){
@@ -806,10 +818,11 @@ export function createLedgerStorage(window, rules, io = {}){
               }
               resolved.set(p.source.id, row.id);
             });
+            tx.objectStore('meta').put({k:'revision', value:tx.revision, seq:seq});
           } catch(e){ failure = e; tx.abort(); }
         };
         tx.oncomplete = function(){ resolve(result); };
-        tx.onabort = function(){ reject(failure || tx.error || new Error('账单保存失败')); };
+        tx.onabort = function(){ reject(failure || abortError(tx.error, '账单保存失败')); };
       });
     });
   }
@@ -829,7 +842,7 @@ export function createLedgerStorage(window, rules, io = {}){
             store.delete(tid);
           } catch(e){ failure = e; tx.abort(); }
         };
-        tx.onabort = function(){ reject(failure || tx.error || new Error('删除失败')); };
+        tx.onabort = function(){ reject(failure || abortError(tx.error, '删除失败')); };
         tx.oncomplete = function(){
           lastDeletedTx = {row:get.result, generation:generation.result && generation.result.value || ''};
           resolve(transactionResult(tx, notified, 'delete', {ok:true}, get.result));
@@ -855,7 +868,7 @@ export function createLedgerStorage(window, rules, io = {}){
           }
           tx.objectStore('transactions').add(row);
         };
-        tx.onabort = function(){ reject(failure || tx.error || new Error('还原失败')); };
+        tx.onabort = function(){ reject(failure || abortError(tx.error, '还原失败')); };
         tx.oncomplete = function(){
           if (deleted === lastDeletedTx) lastDeletedTx = null;
           resolve(transactionResult(tx, notified, 'restore', {id:id}, row));
@@ -1059,7 +1072,7 @@ export function createLedgerStorage(window, rules, io = {}){
       if ((cycle === 'monthly' || cycle === 'quarterly' || cycle === 'yearly') && monthlyDay === 0) {
         monthlyDay = +eff.slice(8, 10);
       }
-      rid = !versions.length ? 'default' : newId();
+      rid = newId();
       if (endDate && endDate < eff) throw new Error('结束日期不能早于起始日');
     } else {
       eff = todayStr();
@@ -1436,28 +1449,28 @@ export function createLedgerStorage(window, rules, io = {}){
     if (method === 'POST' && path.split('?')[0] === '/api/skips') return addSkip(body);
 
     if (method === 'PUT' && parts.length === 3 && parts[1] === 'accounts') {
-      return updateAccount(parts[2], body, opts);
+      return updateAccount(decodeURIComponent(parts[2]), body, opts);
     }
     if (method === 'PUT' && parts.length === 3 && parts[1] === 'transactions') {
-      return saveTransaction(body, parts[2], opts);
+      return saveTransaction(body, decodeURIComponent(parts[2]), opts);
     }
     if (method === 'DELETE' && parts.length === 3 && parts[1] === 'accounts') {
-      return deleteAccount(parts[2], opts.expectedRevision);
+      return deleteAccount(decodeURIComponent(parts[2]), opts.expectedRevision);
     }
     if (method === 'DELETE' && parts.length === 3 && parts[1] === 'transactions') {
-      return deleteTransaction(parts[2], opts.expectedGeneration);
+      return deleteTransaction(decodeURIComponent(parts[2]), opts.expectedGeneration);
     }
     if (method === 'DELETE' && parts.length === 4 && parts[1] === 'skips') {
       return removeSkip(decodeURIComponent(parts[2]), parts[3]);
     }
     if (method === 'DELETE' && parts.length === 3 && parts[1] === 'dca') {
-      return deleteDca(parts[2]);
+      return deleteDca(decodeURIComponent(parts[2]));
     }
     if (method === 'DELETE' && parts.length === 2 && parts[1] === 'dca') {
       return deleteDca();
     }
     if (method === 'DELETE' && parts.length === 3 && parts[1] === 'fixed') {
-      return deleteFixedRule(parts[2]);
+      return deleteFixedRule(decodeURIComponent(parts[2]));
     }
     if (method === 'DELETE' && parts.length === 2 && parts[1] === 'fixed') {
       return write([{ op: 'clear', store: 'fixed' }]).then(function () { return { ok: true }; });
@@ -1468,7 +1481,7 @@ export function createLedgerStorage(window, rules, io = {}){
 
   function localApi(path, opts) {
     return Promise.resolve().then(function () { return route(path, opts); }).then(function(result){
-      if (opts && String(opts.method || 'GET').toUpperCase() !== 'GET'){
+      if (opts && String(opts.method || 'GET').toUpperCase() !== 'GET' && !(result && result.conflicts)){
         if (path === '/api/import' || path === '/api/clear') lastDeletedTx = null;
         try { window.localStorage.setItem('jz_ledger_revision', result && result._delta ? result._delta.after : newId()); } catch(e){}
       }
