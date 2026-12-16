@@ -105,9 +105,12 @@ export function createLedgerStorage(window, rules, io = {}){
       };
       req.onsuccess = function () {
         if (blocked){ req.result.close(); return; }
-        db = req.result;
-        db.onversionchange = function(){ db.close(); db = opening = null; };
-        resolve(db);
+        var conn = req.result;
+        db = conn;
+        conn.onversionchange = function(){ conn.close(); if (db === conn) db = opening = null; };
+        /* iOS Safari PWA 后台挂起或内存紧张时会静默关闭连接并触发 onclose，必须清掉引用以便下次自动重连 */
+        conn.onclose = function(){ if (db === conn) db = opening = null; };
+        resolve(conn);
       };
       req.onerror = function () {
         var e = req.error;
@@ -130,10 +133,15 @@ export function createLedgerStorage(window, rules, io = {}){
 
   function ready() { return db ? Promise.resolve(db) : openDb(); }
 
+  function abortError(err, fallback) {
+    if (err && err.name === 'QuotaExceededError') return new Error('存储空间不足');
+    return err || new Error(fallback || '保存被中止');
+  }
+
   function readStore(store) {
-    return ready().then(function () {
+    return ready().then(function (conn) {
       return new Promise(function (resolve, reject) {
-        var q = db.transaction(store, 'readonly').objectStore(store).getAll();
+        var q = conn.transaction(store, 'readonly').objectStore(store).getAll();
         q.onsuccess = function () { resolve(q.result || []); };
         q.onerror = function () { reject(q.error || new Error('读取失败')); };
       });
@@ -154,12 +162,12 @@ export function createLedgerStorage(window, rules, io = {}){
 
   function readSnapshotRows(names){
     names = names || LEDGER_STORES;
-    return ready().then(function(){
+    return ready().then(function(conn){
       return new Promise(function(resolve, reject){
-        var tx = db.transaction(names.concat('meta'), 'readonly');
+        var tx = conn.transaction(names.concat('meta'), 'readonly');
         var rev = tx.objectStore('meta').get('revision');
         var generation = tx.objectStore('meta').get('generation');
-        tx.onabort = function(){ reject(tx.error || new Error('读取账本失败')); };
+        tx.onabort = function(){ reject(abortError(tx.error, '读取账本失败')); };
         readLedgerRows(tx, names, function(rows){
           rows.revision = rev.result && rev.result.value || '';
           rows.generation = generation.result && generation.result.value || '';
@@ -186,8 +194,8 @@ export function createLedgerStorage(window, rules, io = {}){
   }
 
   /* 版本标记与数据一起提交，事务中止时也一起回滚。 */
-  function ledgerWrite(names){
-    var tx = db.transaction(names.concat('meta'), 'readwrite');
+  function ledgerWrite(names, conn){
+    var tx = (conn || db).transaction(names.concat('meta'), 'readwrite');
     var meta = tx.objectStore('meta');
     tx.previous = meta.get('revision');
     tx.revision = newId();
@@ -210,7 +218,7 @@ export function createLedgerStorage(window, rules, io = {}){
   }
 
   function commitOperations(ops, expectedBase, checked, expectedGeneration) {
-    return ready().then(function () {
+    return ready().then(function (conn) {
       return new Promise(function (resolve, reject) {
         var touched = {};
         ops.forEach(function (op) { touched[op.store] = 1; });
@@ -219,15 +227,20 @@ export function createLedgerStorage(window, rules, io = {}){
           checked = checked || LEDGER_STORES;
           names = Array.from(new Set(names.concat(checked)));
         }
-        var t = ledgerWrite(names);
+        var t = ledgerWrite(names, conn);
         var generation = expectedGeneration !== undefined && t.objectStore('meta').get('generation');
         var last = null, failure;
         function applyOps(){
           try {
             if (generation) checkGeneration(expectedGeneration, generation.result && generation.result.value);
+            var seqUpdated = false;
             ops.forEach(function (op) {
               if (op.op === 'clear' && op.store === 'transactions'){
                 t.objectStore('meta').put({k:'generation', value:t.revision});
+              }
+              if (op.value && typeof op.value._seq === 'number' && op.value._seq > seq){
+                seq = op.value._seq;
+                seqUpdated = true;
               }
               var s = t.objectStore(op.store);
               if (op.op === 'put') last = s.put(op.value);
@@ -235,6 +248,9 @@ export function createLedgerStorage(window, rules, io = {}){
               else if (op.op === 'del') last = s.delete(op.key);
               else if (op.op === 'clear') last = s.clear();
             });
+            if (seqUpdated){
+              t.objectStore('meta').put({k:'revision', value:t.revision, seq:seq});
+            }
           } catch(e){ failure = e; t.abort(); }
         }
         if (expectedBase === undefined){
@@ -248,7 +264,7 @@ export function createLedgerStorage(window, rules, io = {}){
           t.abort();
         });
         t.oncomplete = function () { resolve(last ? last.result : null); };
-        t.onabort = function () { reject(failure || t.error || new Error('保存被中止')); };
+        t.onabort = function () { reject(failure || abortError(t.error, '保存被中止')); };
       });
     });
   }

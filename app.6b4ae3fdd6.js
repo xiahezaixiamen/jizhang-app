@@ -398,8 +398,8 @@ if (privacyOn) return PRIVACY_MASK;
 return (Math.round((v||0)*100)/100).toLocaleString('zh-CN', {minimumFractionDigits:2, maximumFractionDigits:2});
 }
 function esc(s){
-return String(s == null ? '' : s).replace(/[&<>"]/g, function(c){
-return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];
+return String(s == null ? '' : s).replace(/[&<>"']/g, function(c){
+return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];
 });
 }
 function accountById(id){
@@ -1270,17 +1270,18 @@ delete amount.dataset.savedAmount;
 amount.dispatchEvent(new Event('input'));
 }
 });
-if (document.querySelector('#modal-body #ov-goal-amount') || document.querySelector('#modal-body #sentence-input') ||
-document.querySelector('#modal-body #qki-amt, #modal-body #et-amount')){
-if (document.getElementById('modal-mask').classList.contains('show')) closeModal();
-document.getElementById('modal-body').textContent = '';
+var mask = document.getElementById('modal-mask');
+if (mask && mask.classList.contains('show')) closeModal();
+var mbody = document.getElementById('modal-body');
+if (mbody) mbody.textContent = '';
+if (typeof _cfAiCtrl !== 'undefined' && _cfAiCtrl){
+try { _cfAiCtrl.abort(); } catch(e){}
+_cfAiCtrl = null;
 }
-var watchDetail = document.getElementById('modal-mask').spendCategory;
-if (watchDetail && watchDetail.periods){
-closeModal();
-document.getElementById('modal-body').textContent = '';
+if (activeTab !== 'analysis'){
+var ws = document.getElementById('mb-watch-summary');
+if (ws) ws.textContent = '';
 }
-if (activeTab !== 'analysis') document.getElementById('mb-watch-summary').textContent = '';
 }
 if (wasHidden && !privacyOn) rollMetrics();
 }
@@ -1310,6 +1311,16 @@ warn:    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-widt
 };
 var alertOpen = false, alertLastFocus = null, alertResolve = null;
 var _nativeConfirm = (typeof confirm === 'function') ? confirm : null;
+function syncDialogLock(){
+var modalMask = document.getElementById('modal-mask');
+var locked = !!(alertOpen || (modalMask && modalMask.classList.contains('show')));
+document.documentElement.classList.toggle('modal-open', locked);
+if (document.querySelectorAll){
+Array.prototype.forEach.call(document.querySelectorAll('header, .wrap'), function(el){
+try { el.inert = locked; } catch(e){}
+});
+}
+}
 function alertKind(msg, opt){
 if (opt && opt.kind) return opt.kind;
 if (/失败|错误|异常|无法|不可恢复/.test(msg)) return 'error';
@@ -1340,6 +1351,7 @@ okBtn.className = 'btn ' + (opt.danger ? 'btn-danger' : 'btn-primary') + ' alert
 }
 document.getElementById('alert-mask').classList.add('show');
 alertOpen = true;
+syncDialogLock();
 setTimeout(function(){
 var box = document.querySelector('#alert-mask .alert-box');
 if (box && box.focus){ try { box.focus({preventScroll:true}); } catch(e){ box.focus(); } }
@@ -1349,6 +1361,7 @@ function closeAlert(result){
 if (!alertOpen) return;
 alertOpen = false;
 document.getElementById('alert-mask').classList.remove('show');
+syncDialogLock();
 var res = alertResolve; alertResolve = null;
 var prev = alertLastFocus; alertLastFocus = null;
 if (prev && prev.focus){ try { prev.focus({preventScroll:true}); } catch(e){ try { prev.focus(); } catch(_){} } }
@@ -1490,7 +1503,7 @@ mask.style.transition = '';
 }
 mask.classList.add('show');
 syncModalViewport();
-document.documentElement.classList.add('modal-open');
+syncDialogLock();
 var dlg = mask.querySelector ? mask.querySelector('.modal') : null;
 if (dlg && dlg.focus){ try { dlg.focus({preventScroll:true}); } catch(e){ dlg.focus(); } }
 }
@@ -1517,7 +1530,7 @@ mask.style.transition = '';
 mask.classList.remove('show');
 if (document.querySelector('#modal-body #sentence-input') || document.querySelector('#modal-body #qk-amt')) document.getElementById('modal-body').textContent = '';
 syncModalViewport();
-document.documentElement.classList.remove('modal-open');
+syncDialogLock();
 delete mask.spendCategory;
 delete mask.tagDetail;
 delete mask.dataset.day;
@@ -1844,16 +1857,18 @@ var meta = chart.getDatasetMeta(0), ds = chart.data.datasets[0];
 if (!meta || !meta.data.length || !ds) return;
 var arc = meta.data[0], r = arc.innerRadius;
 if (!(r >= 30)) return;
+var ink = (chart.options && chart.options._jzInk) || cssv('--ink', '#111');
+var faint = (chart.options && chart.options._jzFaint) || cssv('--ink-faint', 'rgba(60,60,67,.45)');
 var oc = chart.options.plugins && chart.options.plugins.jzCenter;
 if (oc){
 var octx = chart.ctx, fam = Chart.defaults.font.family, vs = Math.min(26, r * .42), vt = String(oc.value);
 octx.save();
 octx.textAlign = 'center'; octx.textBaseline = 'middle';
 do { octx.font = '700 ' + vs + 'px ' + fam; vs -= 1; } while (vs > 10 && octx.measureText(vt).width > r * 1.5);
-octx.fillStyle = cssv('--ink', '#111');
+octx.fillStyle = ink;
 octx.fillText(vt, arc.x, arc.y - r * .26);
 octx.font = '500 11px ' + fam;
-octx.fillStyle = cssv('--ink-faint', 'rgba(60,60,67,.45)');
+octx.fillStyle = faint;
 octx.fillText(oc.label, arc.x, arc.y - r * .6);
 octx.restore();
 return;
@@ -1861,19 +1876,21 @@ return;
 var total = ds.data.reduce(function(s, v){ return s + (+v || 0); }, 0);
 if (!(total > 0)) return;
 var act = chart.getActiveElements(), i = act.length ? act[0].index : -1;
-var label = i >= 0 ? chart.data.labels[i] : '合计';
+var label = String(i >= 0 ? chart.data.labels[i] : '合计');
 var val = i >= 0 ? ds.data[i] : total;
 var ctx = chart.ctx, family = Chart.defaults.font.family;
 var text = moneyShort(val), size = Math.min(20, r * .34);
 ctx.save();
 ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
 do { ctx.font = '700 ' + size + 'px ' + family; size -= 1; } while (size > 9 && ctx.measureText(text).width > r * 1.55);
-ctx.fillStyle = cssv('--ink', '#111');
+ctx.fillStyle = ink;
 ctx.fillText(text, arc.x, arc.y + (i >= 0 ? -2 : 3));
-ctx.font = '500 11px ' + family;
-ctx.fillStyle = cssv('--ink-faint', 'rgba(60,60,67,.45)');
+var lSize = 11;
+do { ctx.font = '500 ' + lSize + 'px ' + family; lSize -= 1; } while (lSize > 8 && ctx.measureText(label).width > r * 1.45);
+ctx.fillStyle = faint;
 ctx.fillText(label, arc.x, arc.y - r * .38);
 if (i >= 0){
+ctx.font = '500 11px ' + family;
 ctx.fillText(Math.round(val / total * 100) + '%', arc.x, arc.y + r * .38);
 }
 ctx.restore();
@@ -1886,7 +1903,7 @@ ctx.save();
 ctx.beginPath();
 ctx.setLineDash([3, 4]);
 ctx.lineWidth = 1;
-ctx.strokeStyle = cssv('--ink-faint', 'rgba(60,60,67,.45)');
+ctx.strokeStyle = (chart.options && chart.options._jzFaint) || cssv('--ink-faint', 'rgba(60,60,67,.45)');
 ctx.moveTo(x, a.top); ctx.lineTo(x, a.bottom);
 ctx.stroke();
 ctx.restore();
@@ -1910,7 +1927,10 @@ legend.labels.pointStyle = 'circle';
 legend.labels.boxWidth = 8;
 legend.labels.boxHeight = 8;
 }
-var plugins = cfg.plugins = cfg.plugins || [];
+o._jzInk = cssv('--ink', '#111');
+o._jzFaint = cssv('--ink-faint', 'rgba(60,60,67,.45)');
+var plugins = cfg.plugins = cfg.plugins ? cfg.plugins.slice() : [];
+var isGauge = !!(o.plugins && o.plugins.jzCenter);
 var sets = cfg.data && cfg.data.datasets || [];
 var lines = 0;
 sets.forEach(function(ds){ if ((ds.type || cfg.type) === 'line' && ds.fill !== false) lines++; });
@@ -1939,18 +1959,18 @@ if (!horizontal) ds.backgroundColor = jzBarGrad(ds.backgroundColor);
 ds.borderRadius = 7;
 ds.borderSkipped = false;
 } else if (kind === 'doughnut'){
-ds.borderRadius = 8;
+ds.borderRadius = isGauge ? 6 : 8;
 ds.borderWidth = 0;
-ds.spacing = 3;
-ds.hoverOffset = 8;
+if (ds.spacing === undefined) ds.spacing = isGauge ? 2 : 3;
+if (ds.hoverOffset === undefined) ds.hoverOffset = isGauge ? 0 : 8;
 }
 });
 if (cfg.type === 'doughnut'){
-o.cutout = '72%';
-o.layout = Object.assign({padding:10}, o.layout);
-plugins.push(jzCenterPlugin);
+if (o.cutout === undefined || !isGauge) o.cutout = '72%';
+o.layout = Object.assign({padding: isGauge ? 4 : 10}, o.layout);
+if (plugins.indexOf(jzCenterPlugin) < 0) plugins.push(jzCenterPlugin);
 } else if (cfg.type === 'line'){
-plugins.push(jzCrosshairPlugin);
+if (plugins.indexOf(jzCrosshairPlugin) < 0) plugins.push(jzCrosshairPlugin);
 }
 return cfg;
 }
@@ -1970,13 +1990,16 @@ title:{display:true,position:'top',text:'隐私模式已隐藏图表',color:cssv
 }};
 var cPriv = new Chart(el, cfg);
 cPriv._jzPrivacy = true;
+cPriv._jzEmpty = true;
 charts[id] = cPriv;
 return;
 }
+var isEmpty = !!(cfg.options && cfg.options.plugins && cfg.options.plugins.tooltip &&
+cfg.options.plugins.tooltip.enabled === false);
 cfg = jzPolish(cfg);
 var prevAxis = prev && prev.options && prev.options.indexAxis || 'x';
 var nextAxis = cfg.options && cfg.options.indexAxis || 'x';
-if (prev && !prev._jzPrivacy && prev.canvas === el &&
+if (prev && !prev._jzPrivacy && !!prev._jzEmpty === isEmpty && prev.canvas === el &&
 prev.config && prev.config.type === cfg.type && prevAxis === nextAxis &&
 typeof prev.update === 'function'){
 try {
@@ -1996,7 +2019,9 @@ if (prev) prev.destroy();
 if (cfg.options && cfg.options.animation === undefined){
 cfg.options.animation = reduced ? false : {duration: prev ? 0 : 380, easing: 'easeOutQuart'};
 }
-charts[id] = new Chart(el, cfg);
+var nextChart = new Chart(el, cfg);
+nextChart._jzEmpty = isEmpty;
+charts[id] = nextChart;
 }
 function baseOpts(extra){
 var horizontal = !!(extra && extra.indexAxis === 'y');
@@ -2184,7 +2209,7 @@ var top3sum = top3.reduce(function(s,c){ return s + c.amount; }, 0);
 out.push({
 lab:'前三分类集中度',
 val: none ? insNA() : insPct(curTotal > 0 ? top3sum/curTotal*100 : 0),
-foot: none ? '本期至今' : insText(top3.map(function(c){ return c.cat; }).join(' / ')),
+foot: none ? '本期至今' : insText(esc(top3.map(function(c){ return c.cat; }).join(' / '))),
 title:'前三分类集中度',
 body: none ? insEmpty('本期至今还没有支出记录') :
 insHead('', '占比越高说明支出越集中在少数几类；分母为本期至今总支出（含自动）。') +
@@ -2208,9 +2233,9 @@ insHead('', scope) +
 insTable([{t:'分类'},{t:'本期',num:true},{t:'上期',num:true},{t:'差额',num:true}],
 cmp.map(function(c){
 return [insText(esc(c.k)), money(c.cur), money(c.prev),
-(c.d >= 0 ? '+' : '−') + money(Math.abs(c.d))];
+privacyOn ? PRIVACY_MASK : (c.d >= 0 ? '+' : '−') + money(Math.abs(c.d))];
 }).concat([[ '合计', money(curTotal), money(prevTotal),
-(diff >= 0 ? '+' : '−') + money(Math.abs(diff)) ]])),
+privacyOn ? PRIVACY_MASK : (diff >= 0 ? '+' : '−') + money(Math.abs(diff)) ]])),
 empty: !hasPrev
 });
 var autoSum = spendTotal(curAuto);
@@ -2316,15 +2341,15 @@ out.push({
 lab:'涨得最快的分类',
 val: !fast ? insNA() : insText(esc(fast.k)),
 foot: !fast ? '需上期同期数据'
-: '+' + money(fast.d) + (fast.prev > 0 ? ' · ' + insRate(fast.d/fast.prev*100) : ''),
+: (privacyOn ? PRIVACY_MASK : '+' + money(fast.d) + (fast.prev > 0 ? ' · ' + insRate(fast.d/fast.prev*100) : '')),
 title:'涨得最快的分类 · 环比',
 body: !hasPrev ? insEmpty('上期同期没有支出记录，暂时无法对比') :
 insHead('', '按金额差额排序（不是百分比），避免小额基数放大成失真的高增幅；上期金额很小的分类会标注「基数小」。') +
 insTable([{t:'分类'},{t:'本期',num:true},{t:'上期',num:true},{t:'差额',num:true},{t:'增幅',num:true}],
 cmp.map(function(c){
 var r = c.prev > 0 ? c.d/c.prev*100 : null;
-return [insText(esc(c.k)) + (c.prev > 0 && c.prev < 50 ? ' <small>基数小</small>' : ''),
-money(c.cur), money(c.prev), (c.d>=0?'+':'−') + money(Math.abs(c.d)),
+return [insText(esc(c.k)) + (!privacyOn && c.prev > 0 && c.prev < 50 ? ' <small>基数小</small>' : ''),
+money(c.cur), money(c.prev), privacyOn ? PRIVACY_MASK : (c.d>=0?'+':'−') + money(Math.abs(c.d)),
 r === null ? '—' : insRate(r)];
 })),
 empty: !hasPrev
@@ -2408,11 +2433,19 @@ function bindInsightDots(){
 var hero = document.getElementById('insight-hero');
 var dots = document.getElementById('insight-dots');
 if (!hero || !dots || !hero.firstElementChild) return;
+var rafId = 0, lastIdx = 0;
 hero.addEventListener('scroll', function(){
+if (rafId) return;
+rafId = requestAnimationFrame(function(){
+rafId = 0;
+if (!hero.firstElementChild) return;
 var step = hero.firstElementChild.offsetWidth + 8;
-var n = Math.round(hero.scrollLeft / Math.max(1, step));
-Array.prototype.forEach.call(dots.children, function(d, i){
-d.className = (i === n) ? 'on' : '';
+var n = Math.max(0, Math.min(dots.children.length - 1, Math.round(hero.scrollLeft / Math.max(1, step))));
+if (n === lastIdx) return;
+lastIdx = n;
+for (var i = 0; i < dots.children.length; i++){
+dots.children[i].classList.toggle('on', i === n);
+}
 });
 }, {passive:true});
 }
@@ -2700,34 +2733,52 @@ metricCard(isPayday ? '本期收入' : '本月收入', moneyShort(m.income),
 '工资 / 奖金 / 报销等', null, rollIndex(m.income));
 if (typeof renderPeriodComparison === 'function') renderPeriodComparison();
 }
-function renderOverview(){
-renderInsights();
-renderDca();
-renderBackupBar();
-renderOverviewSummary();
-var bal = currentBalances(), series = buildSeries();
+function renderOverviewNetChart(series){
+var netRange = lsGet('jz_ov_net_range') || '90';
+var netSeg = document.getElementById('ov-net-seg');
+if (netSeg) selectSegment(netSeg, 'id', netRange);
 var fold = document.getElementById('ov-fold');
-if (fold && !fold.dataset.bound){
-fold.dataset.bound = '1';
-fold.addEventListener('toggle', function(){
-if (!fold.open) return;
-requestAnimationFrame(function(){
-['c-ov-comp','c-ov-net'].forEach(function(id){
-if (charts[id] && charts[id].resize) charts[id].resize();
-});
-});
-});
+if (fold && !fold.open) return;
+var list = series || buildSeries();
+var pts = list;
+if (netRange !== '0'){
+var netCut = shiftDate(today(), -(+netRange));
+pts = list.filter(function(p){ return p.date >= netCut; });
+if (pts.length < 2) pts = list.slice(-2);
 }
-var help = document.getElementById('ov-help');
-if (!db.accounts.length){
-help.style.display = '';
-help.textContent = '还没有账户。先「添加账户」，填一次当前余额作为建账起点，之后所有变动都通过记账自动累计，不用再手动更新。';
-} else if (!accountsByRole('daily').length){
-help.style.display = '';
-help.textContent = '还没有「日常可用」账户。建议分别添加「活期」和「银行卡」，各自填当前余额——两者分开核算，记账会默认从这里扣钱。银行理财请单独选「银行理财」，不会混入可用余额。';
+var netWide = netRange === '0' || +netRange > 180;
+if (pts.length >= 2){
+var netOpts = baseOpts({plugins:{legend:{display:false}}});
+netOpts.plugins.tooltip.callbacks.title = function(items){
+var p = items.length && pts[items[0].dataIndex];
+return p ? p.date : '';
+};
+draw('c-ov-net', {
+type: 'line',
+data: {
+labels: pts.map(function(p){ return p.date.slice(netWide ? 2 : 5); }),
+datasets: [{
+label: '净资产', data: pts.map(function(p){ return p.net; }),
+borderColor: cssv('--primary','#0071e3')
+}]
+},
+options: netOpts
+});
 } else {
-help.style.display = 'none';
+draw('c-ov-net', {type:'line', data:{labels:[], datasets:[]},
+options: Object.assign(baseOpts(), {scales:{x:{display:false}, y:{display:false}},
+plugins:{legend:{display:false}, tooltip:{enabled:false},
+title:{display:true, text:'记账满两天后这里会出现趋势线',
+color:cssv('--ink-faint','rgba(60,60,67,.45)'), font:{size:12, weight:'400'}}}})});
 }
+}
+function renderOverviewCharts(bal, series){
+var fold = document.getElementById('ov-fold');
+var netRange = lsGet('jz_ov_net_range') || '90';
+var netSeg = document.getElementById('ov-net-seg');
+if (netSeg) selectSegment(netSeg, 'id', netRange);
+if (fold && !fold.open) return;
+bal = bal || currentBalances();
 var byType = {};
 db.accounts.forEach(function(a){
 if (a.type === 'liability') return;
@@ -2755,40 +2806,33 @@ tooltip:{callbacks:{label:function(c){ return c.label + '：' + money(c.parsed);
 draw('c-ov-comp', {type:'doughnut', data:{labels:['暂无数据'], datasets:[{data:[1], backgroundColor:[cssv('--fill-hover','#e5e7eb')], borderWidth:0}]},
 options:{responsive:true, maintainAspectRatio:false, cutout:'62%', plugins:{legend:{display:false}, tooltip:{enabled:false}}}});
 }
-var netRange = lsGet('jz_ov_net_range') || '90';
-var netSeg = document.getElementById('ov-net-seg');
-if (netSeg) selectSegment(netSeg, 'id', netRange);
-var pts = series;
-if (netRange !== '0'){
-var netCut = shiftDate(today(), -(+netRange));
-pts = series.filter(function(p){ return p.date >= netCut; });
-if (pts.length < 2) pts = series.slice(-2);
+renderOverviewNetChart(series);
 }
-var netWide = netRange === '0' || +netRange > 180;
-if (pts.length >= 2){
-var netOpts = baseOpts({plugins:{legend:{display:false}}});
-netOpts.plugins.tooltip.callbacks.title = function(items){
-var p = items.length && pts[items[0].dataIndex];
-return p ? p.date : '';
-};
-draw('c-ov-net', {
-type: 'line',
-data: {
-labels: pts.map(function(p){ return p.date.slice(netWide ? 2 : 5); }),
-datasets: [{
-label: '净资产', data: pts.map(function(p){ return p.net; }),
-borderColor: cssv('--primary','#0071e3')
-}]
-},
-options: netOpts
+function renderOverview(){
+renderInsights();
+renderDca();
+renderBackupBar();
+renderOverviewSummary();
+var bal = currentBalances();
+var fold = document.getElementById('ov-fold');
+if (fold && !fold.dataset.bound){
+fold.dataset.bound = '1';
+fold.addEventListener('toggle', function(){
+if (!fold.open) return;
+requestAnimationFrame(function(){ renderOverviewCharts(); });
 });
-} else {
-draw('c-ov-net', {type:'line', data:{labels:[], datasets:[]},
-options: Object.assign(baseOpts(), {scales:{x:{display:false}, y:{display:false}},
-plugins:{legend:{display:false}, tooltip:{enabled:false},
-title:{display:true, text:'记账满两天后这里会出现趋势线',
-color:cssv('--ink-faint','rgba(60,60,67,.45)'), font:{size:12, weight:'400'}}}})});
 }
+var help = document.getElementById('ov-help');
+if (!db.accounts.length){
+help.style.display = '';
+help.textContent = '还没有账户。先「添加账户」，填一次当前余额作为建账起点，之后所有变动都通过记账自动累计，不用再手动更新。';
+} else if (!accountsByRole('daily').length){
+help.style.display = '';
+help.textContent = '还没有「日常可用」账户。建议分别添加「活期」和「银行卡」，各自填当前余额——两者分开核算，记账会默认从这里扣钱。银行理财请单独选「银行理财」，不会混入可用余额。';
+} else {
+help.style.display = 'none';
+}
+renderOverviewCharts(bal);
 function acctRow(a){
 var b = bal[a.id] || 0;
 var meta = TYPE_META[a.type];
@@ -3335,7 +3379,7 @@ var list = accountsByRole(role).filter(function(a){ return canPostToAccount(a, t
 if (!list.length) return;
 html += '<optgroup label="' + ROLE_META[role].label + '">';
 list.forEach(function(a){
-html += '<option value="' + a.id + '">' + esc(a.name) + '</option>';
+html += '<option value="' + esc(a.id) + '">' + esc(a.name) + '</option>';
 });
 html += '</optgroup>';
 });
@@ -3566,7 +3610,7 @@ var hay = [t.note, t.category, from ? from.name : '', to ? to.name : '',
 t.type === 'transfer' ? '转账' : '',
 t.autoKind === AUTO_KIND.DCA ? '定投' : '', t.auto ? '自动' : '',
 t.reimbursable ? '报销' : '',
-String(t.amount)].join(' ').toLowerCase();
+privacyOn ? '' : String(t.amount)].join(' ').toLowerCase();
 if (hay.indexOf(f.q) < 0) return false;
 }
 return true;
@@ -4326,8 +4370,7 @@ data: {
 labels: series.map(function(p){ return p.date.slice(5); }),
 datasets: [{
 label:'净资产', data: series.map(function(p){ return p.net; }),
-borderColor:cssv('--primary','#0071e3'), backgroundColor:lineFill(),
-fill:!isDarkTheme(), tension:.3, pointRadius:2, pointHoverRadius:4, borderWidth:2
+borderColor:cssv('--primary','#0071e3')
 }]
 },
 options: baseOpts({plugins:{legend:{display:false}}})
@@ -4429,19 +4472,10 @@ title:{display:true, text:'近 30 天还没有支出记录', color:cssv('--ink-f
 font:{size:12, weight:'400'}}}})});
 }
 var months = recentPeriodKeys(6);
-var incs = months.map(function(mm){ return periodStats(mm).income; });
-var exps = months.map(function(mm){ return periodStats(mm).expense; });
-var bal = months.map(function(mm){ return periodStats(mm).balance; });
-function areaGrad(rgb){
-return function(ctx){
-var chart = ctx.chart, area = chart.chartArea, c = chart.ctx;
-if (!area) return 'rgba(' + rgb + ',.14)';
-var g = c.createLinearGradient(0, area.top, 0, area.bottom);
-g.addColorStop(0, 'rgba(' + rgb + ',.26)');
-g.addColorStop(1, 'rgba(' + rgb + ',0)');
-return g;
-};
-}
+var mStats = months.map(periodStats);
+var incs = mStats.map(function(s){ return s.income; });
+var exps = mStats.map(function(s){ return s.expense; });
+var bal = mStats.map(function(s){ return s.balance; });
 var expOpt = baseOpts({plugins:{
 legend:{display:true, position:'top', align:'end',
 labels:{boxWidth:8, boxHeight:8, font:{size:11}, color:cssv('--ink-soft','rgba(60,60,67,.7)')}},
@@ -4463,12 +4497,8 @@ type: 'line',
 data: {
 labels: months.map(periodAxisLabel),
 datasets: [
-{label:'收入', data: incs, borderColor:cssv('--green','#34c759'), borderWidth:2,
-tension:.35, pointRadius:2, pointHoverRadius:4, fill:!isDarkTheme(),
-backgroundColor: areaGrad('52,199,89')},
-{label:'支出', data: exps, borderColor:cssv('--red','#ff3b30'), borderWidth:2,
-tension:.35, pointRadius:2, pointHoverRadius:4, fill:!isDarkTheme(),
-backgroundColor: areaGrad('255,59,48')}
+{label:'收入', data: incs, borderColor:cssv('--green','#34c759')},
+{label:'支出', data: exps, borderColor:cssv('--red','#ff3b30')}
 ]
 },
 options: expOpt
@@ -4482,13 +4512,15 @@ if (typeof renderWishlist === 'function') renderWishlist();
 }
 ;
 var CHANGELOG = [
+{v:'213', date:'2026-12-16', items:[
+'修复总览净资产区间切换不刷新、空月环形图残留合计读数等问题；分析页支出分类矩形图支持直接点击查看近 30 天明细',
+'完善深色模式下的折线渐变填充与标签对比度，优化左滑删除、列表滚动与自定义调色盘拖拽流畅度',
+'全面加固隐私模式（切换隐藏时自动关闭敏感弹窗、隐藏心愿单价格与洞察涨跌方向），并提升 iOS 后台切回后的本地数据库稳定性与云同步防重入保护'
+]},
 {v:'212', date:'2026-12-16', items:[
 '图表全面升级：渐变填充折线、圆角柱状图、环形图中心显示合计，点按某段查看名称、金额与占比',
 '净资产趋势可切换 30 天 / 90 天 / 1 年 / 全部，点柱状图可直接跳到对应账期',
 '新增预算仪表盘、星期消费节奏雷达图和支出分类矩形图（隐私模式下不显示）'
-]},
-{v:'211', date:'2026-12-16', items:[
-'移除基金持仓管理、行情接口与自动涨跌估值功能，保留基金账户手动更新最新市值'
 ]}
 ];
 ;
@@ -4890,8 +4922,8 @@ salSet('sal-note', '日薪 = 月薪 ÷ 本期工作天数；秒薪 = 日薪 ÷ �
 var SAL_STATES = {
 rest:   ['今天休息',  'background:var(--fill);color:var(--muted)'],
 before: ['等待开工',  'background:var(--primary-weak);color:var(--primary)'],
-work:   ['搬砖中',    'background:var(--green-weak);color:#248a3d'],
-lunch:  ['午休中',    'background:rgba(255,149,0,.14);color:#b26a00'],
+work:   ['搬砖中',    'background:var(--green-weak);color:var(--tag-green-fg)'],
+lunch:  ['午休中',    'background:rgba(255,149,0,.14);color:var(--tag-orange-fg)'],
 done:   ['今日已收工','background:var(--fill);color:var(--muted)']
 };
 function salPaint(){
@@ -5100,7 +5132,7 @@ return '<option value="' + esc(c) + '"' + (c === sel ? ' selected' : '') + '>' +
 function acctOptions(sel, type, legacyUnassigned){
 var empty = legacyUnassigned ? '<option value="" selected>未关联账户（保留原记录）</option>' : '';
 return empty + db.accounts.filter(function(a){ return canPostToAccount(a, type, sel); }).map(function(a){
-return '<option value="' + a.id + '"' + (a.id === sel ? ' selected' : '') + '>' +
+return '<option value="' + esc(a.id) + '"' + (a.id === sel ? ' selected' : '') + '>' +
 esc(a.name) + (a.archived ? '（已归档）' : '') + '</option>';
 }).join('');
 }
@@ -5274,7 +5306,9 @@ return '<div class="fx-item">' + titleLine + top + meta + warn + foot + '</div>'
 box.innerHTML = '<div id="dca-scroll" class="fx-scroll">' + cardsHtml + '</div>' +
 (rules.length > 1 ? '<div class="fx-dots" id="dca-dots"></div>' : '');
 var dcaEl = document.getElementById('dca-scroll');
-if (dcaEl && typeof fxDots === 'function'){
+if (dcaEl && typeof bindFxDots === 'function'){
+bindFxDots('dca-scroll', 'dca-dots');
+} else if (dcaEl && typeof fxDots === 'function'){
 dcaEl.onscroll = function(){ fxDots('dca-scroll', 'dca-dots'); };
 fxDots('dca-scroll', 'dca-dots');
 }
@@ -5475,12 +5509,38 @@ var el = document.getElementById(scrollId || 'fixed-scroll');
 var box = document.getElementById(dotsId || 'fixed-dots');
 if (!el || !box) return;
 var items = el.querySelectorAll('.fx-item');
-if (items.length < 2){ box.innerHTML = ''; return; }
-var step = items[0].getBoundingClientRect().width + 12;
+if (items.length < 2){
+if (box.firstChild) box.innerHTML = '';
+delete box.dataset.active;
+return;
+}
+var step = (items[0].offsetWidth || items[0].getBoundingClientRect().width) + 12;
 var i = Math.max(0, Math.min(items.length - 1, Math.round(el.scrollLeft / (step || 1))));
+if (box.children.length !== items.length){
 var html = '';
-for (var k = 0; k < items.length; k++) html += '<i class="' + (k === i ? 'on' : '') + '"></i>';
+for (var k = 0; k < items.length; k++) html += '<i' + (k === i ? ' class="on"' : '') + '></i>';
 box.innerHTML = html;
+box.dataset.active = String(i);
+return;
+}
+if (box.dataset.active === String(i)) return;
+box.dataset.active = String(i);
+for (var m = 0; m < box.children.length; m++){
+box.children[m].classList.toggle('on', m === i);
+}
+}
+function bindFxDots(scrollId, dotsId){
+var el = document.getElementById(scrollId);
+if (!el) return;
+var rafId = 0;
+el.onscroll = function(){
+if (rafId) return;
+rafId = requestAnimationFrame(function(){
+rafId = 0;
+fxDots(scrollId, dotsId);
+});
+};
+fxDots(scrollId, dotsId);
 }
 function renderFixed(){
 var box = document.getElementById('fixed-scroll');
@@ -5551,8 +5611,7 @@ var foot = '<div class="fx-foot">' +
 '</div>';
 return '<div class="fx-item">' + titleLine + top + meta + warn + foot + '</div>';
 }).join('');
-box.onscroll = function(){ fxDots('fixed-scroll', 'fixed-dots'); };
-fxDots('fixed-scroll', 'fixed-dots');
+bindFxDots('fixed-scroll', 'fixed-dots');
 }
 function fxScrollToLast(){
 var el = document.getElementById('fixed-scroll');
@@ -5934,7 +5993,7 @@ function openTransferModal(fromId){
 var targets = activeAccounts().filter(function(a){ return a.id !== fromId; });
 if (!targets.length){ alert('至少需要两个活跃账户才能转账。'); return; }
 var opts = targets
-.map(function(a){ return '<option value="' + a.id + '">' + esc(a.name) + '</option>'; }).join('');
+.map(function(a){ return '<option value="' + esc(a.id) + '">' + esc(a.name) + '</option>'; }).join('');
 var fromName = accountById(fromId) ? accountById(fromId).name : '';
 openModal('账户间转账',
 '<div class="field"><label>从</label><div style="font-weight:600">' + esc(fromName) + '</div></div>' +
@@ -7256,16 +7315,23 @@ function bdLevel(r){ if (privacyOn) return ''; return r >= 1 ? 'over' : (r >= 0.
 function bdBar(r){
 return '<div class="bd-bar"><i style="width:' + (privacyOn ? 0 : Math.min(100, Math.round(r * 100))) + '%"></i></div>';
 }
+function destroyBudgetGauge(){
+if (charts['c-bd-gauge']){
+charts['c-bd-gauge'].destroy();
+delete charts['c-bd-gauge'];
+}
+}
 function renderBudget(){
 var card = document.getElementById('budget-card');
 var body = document.getElementById('budget-body');
 if (!card || !body) return;
-if (!db.accounts.length){ card.style.display = 'none'; return; }
+if (!db.accounts.length){ destroyBudgetGauge(); card.style.display = 'none'; return; }
 card.style.display = '';
 var b = loadBudgets(), active = hasBudget(b), note = document.getElementById('budget-note');
 if (card.classList && card.classList.toggle) card.classList.toggle('is-compact', !active);
 document.getElementById('budget-title').textContent = ovGetCycleMode() === 'payday' ? '本期预算' : '月度预算';
 if (!active){
+destroyBudgetGauge();
 if (note) note.textContent = '未设置 · 超支自动提醒';
 body.innerHTML = '';
 return;
@@ -7319,9 +7385,8 @@ options: {responsive: true, maintainAspectRatio: false, circumference: 180, rota
 plugins: {legend: {display: false}, jzCenter: {label: '已用', value: Math.round(gr * 100) + '%'},
 tooltip: {callbacks: {label: function(c){ return c.label + '：' + money(c.parsed); }}}}}
 });
-} else if (charts['c-bd-gauge']){
-charts['c-bd-gauge'].destroy();
-delete charts['c-bd-gauge'];
+} else {
+destroyBudgetGauge();
 }
 if (note) note.textContent = periodAxisLabel(key);
 }
@@ -7332,7 +7397,7 @@ var body = '<div class="field"><label>每期总预算 (¥，留空不设)</label
 '<input type="number" id="bd-total" step="1" min="0" inputmode="decimal" value="' + (b.total || '') + '"></div>' +
 '<div class="note">按分类单独设置（可选）：</div>' +
 EX_CATS.map(function(c, i){
-return '<div class="field"><label style="flex-direction:row;align-items:center;gap:6px">' + catIcon(c) + ' ' + c + '</label>' +
+return '<div class="field"><label style="flex-direction:row;align-items:center;gap:6px">' + catIcon(c) + ' ' + esc(c) + '</label>' +
 '<input type="number" id="bd-c' + i + '" step="1" min="0" inputmode="decimal" value="' + (b.cats[c] || '') + '"></div>';
 }).join('') +
 '<span class="muted small" style="line-height:1.7">按所选账期统计，含固定支出；开启「剔除公司报销」时同样不计入。</span>';
@@ -7640,15 +7705,16 @@ if (back === 'light' || back === 'dark') lsSet(THEME_KEY, back);
 }
 syncPaletteUI(customBgColor(), true);
 }
-function pickPaletteColor(hex, keepHue){
+var paletteDragPending = null;
+function pickPaletteColor(hex, keepHue, deferCommit){
 var c = normalizeHex(hex);
 if (!c) return;
 var persist = isCustomPersist();
 var toneChanged;
 if (persist){
 resetSessionTheme();
-lsSet(THEME_MODE_KEY, 'custom');
-toneChanged = applyCustomBg(c, true);
+if (!deferCommit) lsSet(THEME_MODE_KEY, 'custom');
+toneChanged = applyCustomBg(c, !deferCommit);
 } else {
 if (persistedThemeMode() !== 'custom') prevPersistedMode = persistedThemeMode();
 sessionThemeMode = 'custom';
@@ -7656,7 +7722,21 @@ sessionCustomBg = c;
 toneChanged = applyCustomBg(c, false);
 }
 syncPaletteUI(c, keepHue);
-if (toneChanged) renderAll();
+if (deferCommit){
+paletteDragPending = {hex: c, keepHue: keepHue, toneChanged: (paletteDragPending && paletteDragPending.toneChanged) || toneChanged};
+} else if (toneChanged){
+renderAll();
+}
+}
+function flushPaletteDrag(){
+var pending = paletteDragPending;
+if (!pending) return;
+paletteDragPending = null;
+if (isCustomPersist()){
+lsSet(THEME_MODE_KEY, 'custom');
+lsSet(THEME_CUSTOM_BG_KEY, pending.hex);
+}
+if (pending.toneChanged) renderAll();
 }
 function bindPaletteEvents(){
 if (paletteBound) return;
@@ -7667,36 +7747,58 @@ var hexIn = document.getElementById('palette-hex');
 var nativeIn = document.getElementById('palette-native');
 var persistIn = document.getElementById('palette-persist-toggle');
 if (board && board.addEventListener){
-var dragging = false;
-var updateFromPointer = function(e){
+var dragging = false, boardRaf = 0, lastEvt = null;
+var applyPointer = function(e, defer){
 var rect = board.getBoundingClientRect();
 if (!rect || !rect.width || !rect.height) return;
 var x = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
 var y = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
 var h = paletteHsv ? paletteHsv.h : 220;
 paletteHsv = {h: h, s: x, v: 1 - y};
-pickPaletteColor(hsvToHex(paletteHsv.h, paletteHsv.s, paletteHsv.v), true);
+pickPaletteColor(hsvToHex(paletteHsv.h, paletteHsv.s, paletteHsv.v), true, defer);
 };
 board.addEventListener('pointerdown', function(e){
 dragging = true;
 if (board.setPointerCapture && e.pointerId !== undefined){
 try { board.setPointerCapture(e.pointerId); } catch(err){}
 }
-updateFromPointer(e);
+applyPointer(e, true);
 });
 board.addEventListener('pointermove', function(e){
-if (dragging) updateFromPointer(e);
+if (!dragging) return;
+lastEvt = e;
+if (boardRaf) return;
+boardRaf = requestAnimationFrame(function(){
+boardRaf = 0;
+if (lastEvt) applyPointer(lastEvt, true);
 });
-var endDrag = function(){ dragging = false; };
+});
+var endDrag = function(){
+if (!dragging) return;
+dragging = false;
+if (boardRaf){ cancelAnimationFrame(boardRaf); boardRaf = 0; }
+if (lastEvt){ applyPointer(lastEvt, true); lastEvt = null; }
+flushPaletteDrag();
+};
 board.addEventListener('pointerup', endDrag);
 board.addEventListener('pointercancel', endDrag);
 }
 if (hueIn && hueIn.addEventListener){
-hueIn.addEventListener('input', function(){
+var hueRaf = 0;
+var applyHue = function(defer){
 var h = +hueIn.value || 0;
 var cur = paletteHsv || hexToHsv(customBgColor());
 paletteHsv = {h: h, s: cur.s, v: cur.v};
-pickPaletteColor(hsvToHex(paletteHsv.h, paletteHsv.s, paletteHsv.v), true);
+pickPaletteColor(hsvToHex(paletteHsv.h, paletteHsv.s, paletteHsv.v), true, defer);
+};
+hueIn.addEventListener('input', function(){
+if (hueRaf) return;
+hueRaf = requestAnimationFrame(function(){ hueRaf = 0; applyHue(true); });
+});
+hueIn.addEventListener('change', function(){
+if (hueRaf){ cancelAnimationFrame(hueRaf); hueRaf = 0; }
+applyHue(true);
+flushPaletteDrag();
 });
 }
 if (hexIn && hexIn.addEventListener){
@@ -7855,7 +7957,7 @@ ACTIONS['theme-mode'] = function(id){ setThemeMode(id); };
 ACTIONS['ov-net-range'] = function(id){
 if (['30', '90', '365', '0'].indexOf(id) < 0) return;
 lsSet('jz_ov_net_range', id);
-renderOverviewSummary();
+if (typeof renderOverviewNetChart === 'function') renderOverviewNetChart();
 };
 ACTIONS['palette-swatch'] = function(id){ pickPaletteColor(id, false); };
 ACTIONS['palette-native'] = function(){
@@ -8297,7 +8399,7 @@ function anaWeekRadar(){
 var note = document.getElementById('ana-week-note');
 if (privacyOn){
 if (note) note.textContent = '近 90 天 · ' + PRIVACY_MASK;
-draw('c-ana-week', {type:'bar'});
+draw('c-ana-week', {type:'radar'});
 return;
 }
 var t0 = today(), from = shiftDate(t0, -89);
@@ -8388,13 +8490,28 @@ box.innerHTML = tiles.map(function(t){
 var pct = Math.round(t.it.v / total * 100);
 var color = t.it.merged ? '#8e8e93' : catColor(t.it.cat);
 var roomy = t.w > 16 && t.h > 24;
-return '<div class="ana-tree-tile" style="left:' + t.x + '%;top:' + t.y + '%;width:' + t.w + '%;height:' + t.h + '%"' +
-' title="' + esc(t.it.cat) + '：' + esc(money(t.it.v)) + '（' + pct + '%）">' +
-'<div style="background:' + color + '">' +
+var tip = esc(t.it.cat) + '：' + esc(money(t.it.v)) + '（' + pct + '%）';
+var inner = '<span class="ana-tree-cell" style="background:' + color + '">' +
 (roomy ? '<span class="ana-tree-name">' + esc(t.it.cat) + '</span><span class="ana-tree-pct">' + pct + '%</span>' : '') +
-'</div></div>';
+'</span>';
+if (t.it.merged){
+return '<div class="ana-tree-tile is-merged" style="left:' + t.x + '%;top:' + t.y + '%;width:' + t.w + '%;height:' + t.h + '%"' +
+' title="' + tip + '" aria-label="' + tip + '">' + inner + '</div>';
+}
+return '<button type="button" class="ana-tree-tile" data-act="ana-tree-cat" data-id="' + esc(t.it.cat) + '"' +
+' style="left:' + t.x + '%;top:' + t.y + '%;width:' + t.w + '%;height:' + t.h + '%"' +
+' title="' + tip + '" aria-label="查看' + tip + '">' + inner + '</button>';
 }).join('');
-if (note) note.textContent = '近 30 天 · 共 ' + money(total);
+if (note) note.textContent = '近 30 天 · 共 ' + money(total) + ' · 点按色块看明细';
+}
+if (typeof ACTIONS !== 'undefined'){
+ACTIONS['ana-tree-cat'] = function(cat){
+if (privacyOn || !cat) return;
+var t0 = today(), from = shiftDate(t0, -29);
+if (typeof showSpendCategory === 'function'){
+showSpendCategory({kind:'category', key:cat, from:from, to:t0, limit:120});
+}
+};
 }
 function renderAnalysisExtras(){
 anaWeekRadar();
@@ -8560,7 +8677,7 @@ return '<div class="wish-dim">' +
 }).join('') + '</div>' +
 '</div>';
 }
-return '<div class="wish-item" data-act="wish-edit" data-id="' + esc(it.id) + '">' +
+return '<div class="wish-item" role="button" tabindex="0" data-act="wish-edit" data-id="' + esc(it.id) + '">' +
 '<div class="wish-head">' +
 '<span class="wish-nm">' + catIcon(it.category || '购物') + esc(it.name) + '</span>' +
 '<span class="wish-amt">' + money(price) + '</span>' +
@@ -8610,11 +8727,12 @@ var cats = EX_CATS.map(function(c){
 var sel = cur ? (cur.category === c) : (c === '购物');
 return '<option value="' + esc(c) + '"' + (sel ? ' selected' : '') + '>' + esc(c) + '</option>';
 }).join('');
+var masked = !!(cur && privacyOn);
 var body =
 '<div class="field"><label for="w-name">商品名称</label>' +
 '<input type="text" id="w-name" maxlength="40" placeholder="例如：降噪耳机" value="' + esc(cur ? cur.name : '') + '"></div>' +
 '<div class="field"><label for="w-price">价格 (¥)</label>' +
-'<input type="number" id="w-price" step="0.01" min="0.01" inputmode="decimal" placeholder="0.00" value="' + (cur ? cur.price : '') + '"></div>' +
+'<input type="number" id="w-price" step="0.01" min="0.01" inputmode="decimal" placeholder="' + (masked ? '留空保留原价格' : '0.00') + '" value="' + (cur && !masked ? cur.price : '') + '"></div>' +
 '<div class="field"><label for="w-cat">分类</label><select id="w-cat">' + cats + '</select></div>' +
 '<div class="field"><label for="w-note">备注（可选）</label>' +
 '<input type="text" id="w-note" maxlength="60" placeholder="颜色 / 型号 / 理由" value="' + esc(cur ? (cur.note || '') : '') + '"></div>' +
@@ -8624,7 +8742,8 @@ var body =
 '</div>' : '');
 openModal(cur ? '编辑心愿商品' : '添加心愿商品', body, function(){
 var name = (document.getElementById('w-name').value || '').trim();
-var price = +String(document.getElementById('w-price').value || '').trim();
+var rawPrice = String(document.getElementById('w-price').value || '').trim();
+var price = (masked && rawPrice === '') ? cur.price : +rawPrice;
 if (!name){ alert('请填写商品名称'); return false; }
 if (!(price > 0)){ alert('请填写有效价格'); return false; }
 var item = {
@@ -8691,7 +8810,7 @@ var cur = loadWishlist().filter(function(x){ return x.id === id; })[0];
 if (!cur) return;
 closeModal();
 if (typeof openQuickModal === 'function'){
-openQuickModal({amount: cur.price, cat: cur.category || '购物', note: cur.name});
+openQuickModal({amount: privacyOn ? '' : cur.price, cat: cur.category || '购物', note: cur.name});
 }
 };
 var wishFoldBound = false;
@@ -8874,7 +8993,7 @@ function scope(){
 return [mbMonth, today(), ovGetCycleMode(), periodDay(), excludeReimb].join('|');
 }
 function invalidateIfChanged(){
-if (privacyOn) readings.clear();
+if (privacyOn){ readings.clear(); forecasts.clear(); }
 if (bill && (privacyOn || bill.db !== db || bill.scope !== scope())) resetBill();
 if (typeof expenseSearch !== 'undefined' && expenseSearch) expenseSearch.sync();
 }
@@ -11810,12 +11929,12 @@ async function syncWithReview(retryPass){
 if (syncBusy) return;
 var cfg = loadConfig();
 if (!isConfigured(cfg)){ openConfigModal(); return; }
-var pass = retryPass || await resolvePassphrase(cfg);
-if (!pass) return;
-var opening = modalSequence;
 syncBusy = true;
 renderCard();
 try {
+var pass = retryPass || await resolvePassphrase(cfg);
+if (!pass) return;
+var opening = modalSequence;
 var adapter = getAdapter(cfg);
 var pulled = await adapter.pull();
 if (pulled.gistId && !cfg.gistId){
@@ -11930,13 +12049,13 @@ async function pushOnly(){
 if (syncBusy) return;
 var cfg = loadConfig();
 if (!isConfigured(cfg)){ openConfigModal(); return; }
+syncBusy = true;
+renderCard();
+try {
 if (!(await askConfirm('将使用本机当前账本直接加密覆盖云端密文，确定继续？',
 {title: '仅上传到云端', okLabel: '加密上传', danger: false}))) return;
 var pass = await resolvePassphrase(cfg);
 if (!pass) return;
-syncBusy = true;
-renderCard();
-try {
 var adapter = getAdapter(cfg);
 var existing = await adapter.pull();
 if (existing.gistId && !cfg.gistId){ cfg.gistId = existing.gistId; saveConfig(cfg); }
@@ -11956,11 +12075,11 @@ async function pullOnly(){
 if (syncBusy) return;
 var cfg = loadConfig();
 if (!isConfigured(cfg)){ openConfigModal(); return; }
-var pass = await resolvePassphrase(cfg);
-if (!pass) return;
 syncBusy = true;
 renderCard();
 try {
+var pass = await resolvePassphrase(cfg);
+if (!pass) return;
 var adapter = getAdapter(cfg);
 var pulled = await adapter.pull();
 if (!pulled.exists){
