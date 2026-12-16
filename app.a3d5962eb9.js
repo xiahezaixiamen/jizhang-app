@@ -1271,7 +1271,7 @@ amount.dispatchEvent(new Event('input'));
 }
 });
 if (document.querySelector('#modal-body #ov-goal-amount') || document.querySelector('#modal-body #sentence-input') ||
-document.querySelector('#modal-body #qki-amt, #modal-body #fh-code, #modal-body #et-amount')){
+document.querySelector('#modal-body #qki-amt, #modal-body #et-amount')){
 if (document.getElementById('modal-mask').classList.contains('show')) closeModal();
 document.getElementById('modal-body').textContent = '';
 }
@@ -1798,7 +1798,6 @@ var snapshot = await api('/api/data');
 if (read !== ledgerRead) return;
 if (ledgerGeneration !== (snapshot._generation || '')) hideUndo();
 ledgerGeneration = snapshot._generation || '';
-if (snapshot._funds) fundCache = snapshot._funds;
 db = normalize(snapshot);
 ledgerDbRevision = snapshot._revision || null;
 ledgerSnapshotDay = day;
@@ -2637,14 +2636,11 @@ var cls = role === 'debt' ? 'tag-liab'
 : role === 'wealth' ? 'tag-wealth'
 : a.type === 'bank' ? 'tag-bank'
 : role === 'hold' ? 'tag-invest' : 'tag-cash';
-var holdUi = typeof renderAccountHoldingsUi === 'function' ? renderAccountHoldingsUi(a.id) : {btn:'', sub:''};
 return '<tr class="acct-row" role="button" tabindex="0" data-act="acct-sheet" data-id="' + esc(a.id) + '">' +
 '<td><div class="acct-main-line"><strong>' + esc(a.name) + '</strong>' +
 '<span class="tag ' + cls + ' acct-mob-tag">' + meta.label + '</span>' +
-holdUi.btn +
 ' <button class="btn btn-sm acct-desk-edit" style="padding:1px 8px;font-size:11px" data-act="acct-edit" data-id="' + esc(a.id) + '">编辑</button></div>' +
-(a.note ? '<span class="muted acct-note-line" style="font-size:11px">' + esc(a.note) + '</span>' : '') +
-holdUi.sub + '</td>' +
+(a.note ? '<span class="muted acct-note-line" style="font-size:11px">' + esc(a.note) + '</span>' : '') + '</td>' +
 '<td><span class="tag ' + cls + '">' + meta.label + '</span></td>' +
 '<td class="num" style="font-variant-numeric:tabular-nums' + (b < -0.005 && !privacyOn ? ';color:var(--red)' : '') + '">' +
 '<span>' + money(b) + '</span><span class="acct-chev" aria-hidden="true">›</span></td>' +
@@ -2684,7 +2680,6 @@ document.getElementById('ov-accounts').innerHTML =
 ? '<table><thead><tr><th>账户</th><th>类型</th><th class="num">当前余额</th><th style="text-align:right">操作</th></tr></thead><tbody>' + body + '</tbody></table>'
 : (arch.length ? emptyBox('当前没有活跃账户，可在下方恢复已归档账户') : emptyBox('还没有账户，点击右上角「添加账户」开始'))) +
 archHtml;
-if (typeof updateValuationRefreshBtn === 'function') updateValuationRefreshBtn();
 if (typeof renderOverviewExtras === 'function') renderOverviewExtras();
 }
 function metricCard(lab, val, foot, cls, ri){
@@ -4318,11 +4313,11 @@ if (typeof renderWishlist === 'function') renderWishlist();
 }
 ;
 var CHANGELOG = [
+{v:'211', date:'2026-12-16', items:[
+'移除基金持仓管理、行情接口与自动涨跌估值功能，保留基金账户手动更新最新市值'
+]},
 {v:'210', date:'2026-12-14', items:[
 '移除快速记一笔里的剪贴板读取与粘贴提示，打开更清爽'
-]},
-{v:'209', date:'2026-12-14', items:[
-'优化概览卡片排版与页面视觉细节'
 ]}
 ];
 ;
@@ -5805,10 +5800,6 @@ var body =
 (a.note ? ' <span class="muted small">· ' + esc(a.note) + '</span>' : '') + '</span>' +
 '<b' + (b < -0.005 && !privacyOn ? ' style="color:var(--red)"' : '') + '>' + money(b) + '</b></div>' +
 '<div class="act-list">' +
-(typeof isValuationEnabled === 'function' && isValuationEnabled()
-? '<button type="button" class="act-btn" data-act="acct-holdings" data-id="' + esc(a.id) + '">' +
-'<span>基金持仓 / 涨跌估值<br><small>绑定基金代码与市值，按收盘净值自动校准余额</small></span><span>›</span></button>'
-: '') +
 '<button type="button" class="act-btn" data-act="acct-revalue" data-id="' + esc(a.id) + '">' +
 '<span>更新余额 / 最新市值<br><small>' + (isCash ? '核对实际余额，差额记为调整' : '更新股票/基金最新持仓市值') + '</small></span><span>›</span></button>' +
 '<button type="button" class="act-btn" data-act="acct-transfer" data-id="' + esc(a.id) + '">' +
@@ -6003,19 +5994,18 @@ else if (forced[t.id] === 1) modes[t.id] = 'include';
 });
 return modes;
 }
-function buildBackupPayload(ledger, holdings){
+function buildBackupPayload(ledger){
 ledger = ledger || db;
 return {version: 6, exported_at: new Date().toISOString(),
 data: {accounts: ledger.accounts, transactions: ledger.transactions,
 dca: ledger.dca, fixed: ledger.fixed, skips: ledger.skips || [], forecastModes: exportForecastModes(ledger),
 budgets: loadBudgets(), wishlist: loadWishlist(), quickTemplates: loadQuickTemplates(), salary: salLoad(), payday: cpGetDay(), cycleMode: ovGetCycleMode(), surplusGoal: loadSurplusGoal(),
-fundHoldings: holdings || loadFundHoldings(),
 themeMode: persistedThemeMode(), customBg: persistedCustomBg()}};
 }
 async function committedBackupPayload(){
 if (!window.localDb) return buildBackupPayload();
 var snapshot = await window.localDb.snapshot();
-return buildBackupPayload(normalize(snapshot), snapshot._funds.holdings);
+return buildBackupPayload(normalize(snapshot));
 }
 var exportingBackup = false;
 async function exportJSON(){
@@ -6170,11 +6160,6 @@ if ('surplusGoal' in data){
 if (!validSurplusGoal(data.surplusGoal)) throw Error('结余目标金额无效');
 add('surplusGoal', SURPLUS_GOAL_KEY, '结余目标', data.surplusGoal);
 }
-if ('fundHoldings' in data){
-var fhClean = checkedFundHoldings(data.fundHoldings);
-var fhCount = Object.keys(fhClean).reduce(function(s, k){ return s + fhClean[k].length; }, 0);
-add('fundHoldings', VAL_HOLDINGS_KEY, '基金持仓（' + fhCount + ' 只）', fhClean);
-}
 if ('themeMode' in data){
 if (data.themeMode !== 'auto' && data.themeMode !== 'light' && data.themeMode !== 'dark' && data.themeMode !== 'custom'){
 throw Error('外观模式无效');
@@ -6188,23 +6173,17 @@ settings.push({field:'customBg', key:THEME_CUSTOM_BG_KEY, label:'自定义背景
 }
 return settings;
 }
-async function restoreBackup(data, settings, expectedBase, preserveHistory){
+async function restoreBackup(data, settings, expectedBase){
 var ledger = Object.assign({}, data), written = [];
+delete ledger.fundHoldings;
 try {
 for (var setting of settings){
-if (window.localDb && setting.field === 'fundHoldings'){
-ledger.fundHoldings = JSON.parse(setting.value);
-continue;
-}
 delete ledger[setting.field];
 var previous = localStorage.getItem(setting.key);
 localStorage.setItem(setting.key, setting.value);
 written.push({key:setting.key, previous:previous, value:setting.value});
 }
-var result = await api('/api/import', {method:'POST', body:ledger, expectedBase:expectedBase, preserveHistory:preserveHistory});
-if (typeof VAL_META_KEY !== 'undefined') lsSet(VAL_META_KEY, null);
-if (!('fundHoldings' in data) && typeof VAL_HOLDINGS_KEY !== 'undefined') lsSet(VAL_HOLDINGS_KEY, null);
-return result;
+return await api('/api/import', {method:'POST', body:ledger, expectedBase:expectedBase});
 } catch(e){
 written.reverse().forEach(function(entry){
 if (localStorage.getItem(entry.key) !== entry.value) return;
@@ -6253,7 +6232,7 @@ var description = data.transactions ? '流水' : '历史支出';
 var message = '这份备份含 ' + data.accounts.length + ' 个账户、' + records.length + ' 笔' + description +
 '。将覆盖本机的账户、流水、定投和固定支出规则。' +
 (settings.length ? '同时恢复：' + settings.map(function(s){ return s.label; }).join('、') + '。' : '') +
-(settings.length < 9 ? '文件未包含的本机设置会保留。' : '');
+(settings.length < 8 ? '文件未包含的本机设置会保留。' : '');
 if (!(await askConfirm(message,
 {title: '导入备份', okLabel: '覆盖导入', danger: true}))) return;
 var res = await restoreBackup(data, settings);
@@ -6267,7 +6246,7 @@ reader.readAsText(file);
 }
 async function clearAll(ledgerOnly){
 var title = ledgerOnly ? '只清空账本' : '重置本机财务数据';
-var scope = '将删除本机的账户、流水、规则、排除记录、持仓、估值记录和预测缓存。' +
+var scope = '将删除本机的账户、流水、规则、排除记录和预测缓存。' +
 (ledgerOnly ? '保留预算、算薪、心愿、快捷项和账期设置。' :
 '同时删除预算、算薪、心愿、快捷项、账期、目标及报销偏好。') +
 '保留外观和服务配置，不删除云端备份。建议先导出备份。';
@@ -6278,7 +6257,8 @@ var cleared = false;
 try {
 await api('/api/clear', {method:'POST', body:{}});
 cleared = true;
-var keys = [VAL_HOLDINGS_KEY, VAL_META_KEY, DAILY_EXCL_KEY, DAILY_FORCE_INCL_KEY, LS_KEY, BK_AT, BK_TX, BK_SNOOZE];
+var keys = ['jz_fund_holdings', 'jz_valuation_meta', 'jz_valuation_enabled', 'jz_valuation_url', 'jz_fund_panel_open',
+DAILY_EXCL_KEY, DAILY_FORCE_INCL_KEY, LS_KEY, BK_AT, BK_TX, BK_SNOOZE];
 if (!ledgerOnly){
 keys.push(BUDGET_KEY, WISH_KEY, QUICK_KEY, SAL_KEY, SAL_TODAY_KEY, CP_DAY_KEY, OV_CYCLE_KEY,
 SURPLUS_GOAL_KEY, MB_WATCH_KEY, REIMB_KEY);
@@ -6348,11 +6328,6 @@ alert('载入失败：' + e.message);
 ;
 var ACTIONS = {
 'acct-sheet': openAccountSheet,
-'acct-holdings': function(id){ if (typeof openHoldingsModal === 'function') openHoldingsModal(id); },
-'fp-toggle': function(){ if (typeof toggleFundPanelOpen === 'function') toggleFundPanelOpen(); },
-'val-refresh-all': function(){ if (typeof syncAllValuations === 'function') return syncAllValuations({force: true, silent: false}); },
-'val-test': function(){ if (typeof testValuationConnection === 'function') return testValuationConnection(); },
-'val-save': function(){ if (typeof saveValuationConfig === 'function') saveValuationConfig(); },
 'acct-edit': openEditAccountModal,
 'acct-revalue': openRevalueModal,
 'acct-transfer': openTransferModal,
@@ -9977,146 +9952,6 @@ var expenseSearch = (function(){
 })();
 
 ;
-function validFundPosition(shares, nav){
-return Number.isFinite(shares) && shares > 0 && shares <= 1e12 &&
-Number.isFinite(nav) && nav > 0 && nav <= 1e6;
-}
-function validFundCost(cost){
-return Number.isFinite(cost) && cost >= 0 && cost <= 1e12;
-}
-function countWeekdaysBetween(fromDate, toDate){
-var start = Date.parse(fromDate + 'T00:00:00Z'), end = Date.parse(toDate + 'T00:00:00Z');
-var days = (end - start) / 86400000;
-if (!Number.isFinite(days) || days <= 0) return 0;
-var count = Math.floor(days / 7) * 5, first = new Date(start).getUTCDay();
-for (var i = 1; i <= days % 7; i++){
-var wd = (first + i) % 7;
-if (wd !== 0 && wd !== 6) count++;
-}
-return count;
-}
-function computeHoldingsSummary(list){
-var totalValue = 0, totalCost = 0, latestDate = '';
-(list || []).forEach(function(h){
-totalValue += h.shares * h.lastNav;
-totalCost += h.cost;
-if (h.lastDate && h.lastDate > latestDate) latestDate = h.lastDate;
-});
-totalValue = +totalValue.toFixed(2);
-totalCost = +totalCost.toFixed(2);
-var profit = +(totalValue - totalCost).toFixed(2);
-return {
-count: (list || []).length,
-totalValue: totalValue,
-totalCost: totalCost,
-profit: profit,
-latestDate: latestDate
-};
-}
-function planFundValuation(holdings, quotes, bookBal, asOf, force){
-if (holdings.length !== quotes.length) throw new Error('行情与持仓数量不一致');
-var prevTotal = computeHoldingsSummary(holdings).totalValue;
-var list = holdings.map(function(h){ return Object.assign({}, h); });
-var anyChanged = false;
-var latestDate = '';
-var totalAddedDca = 0;
-for (var i = 0; i < list.length; i++){
-var h = list[i];
-var q = quotes[i];
-if (!q || q.code !== h.code || !Number.isFinite(q.nav) || q.nav <= 0 || q.nav > 1e6 ||
-!/^\d{4}-\d{2}-\d{2}$/.test(q.date) || !Number.isFinite(Date.parse(q.date)) ||
-new Date(q.date).toISOString().slice(0,10) !== q.date || q.date > asOf){
-throw new Error('行情代码或净值日无效');
-}
-if (q.date > latestDate) latestDate = q.date;
-var isNewerDate = q.date > h.lastDate;
-var isSameDateNavChanged = !!(force && h.lastDate === q.date && Math.abs(q.nav - h.lastNav) > 1e-6);
-if (isNewerDate || isSameDateNavChanged){
-if (isNewerDate && h.dcaAmount > 0 && h.lastDate){
-var wd = countWeekdaysBetween(h.lastDate, q.date);
-if (wd > 0){
-var addCost = +(h.dcaAmount * wd).toFixed(2);
-var addShares = +(addCost / q.nav).toFixed(4);
-h.shares = +(h.shares + addShares).toFixed(4);
-h.cost = +(h.cost + addCost).toFixed(2);
-totalAddedDca = +(totalAddedDca + addCost).toFixed(2);
-}
-}
-h.lastNav = q.nav;
-h.lastDate = q.date;
-h.changePct = q.changePct;
-if (q.name) h.name = q.name;
-anyChanged = true;
-} else if (q.name && !h.name){
-h.name = q.name;
-}
-}
-var nextSummary = computeHoldingsSummary(list);
-if (list.some(function(h){
-return !/^\d{6}$/.test(h.code) || !validFundPosition(h.shares, h.lastNav) || !validFundCost(h.cost);
-})){
-throw new Error('持仓超过允许范围，请核对后重新估值');
-}
-var cashGap = Math.max(0, +(bookBal - prevTotal - totalAddedDca).toFixed(2));
-var nextBal = anyChanged ? +(cashGap + nextSummary.totalValue).toFixed(2) : bookBal;
-return {
-list:list, nextBal:nextBal, totalValue:nextSummary.totalValue, latestDate:latestDate,
-pendingQuote:quotes.some(function(q){ return q.date < asOf; })
-};
-}
-;
-function normalizeHoldingItem(item){
-if (!item || typeof item !== 'object') return null;
-var code = String(item.code || '').trim();
-if (!/^\d{6}$/.test(code)) return null;
-var shares = Number(item.shares);
-var lastNav = Number(item.lastNav);
-var cost = item.cost != null && item.cost !== '' ? Number(item.cost) : NaN;
-if (!validFundPosition(shares, lastNav)) return null;
-if (!validFundCost(cost)){
-cost = +(shares * lastNav).toFixed(2);
-}
-var pct = item.changePct != null && item.changePct !== '' ? Number(item.changePct) : null;
-if (pct !== null && (!Number.isFinite(pct) || Math.abs(pct) > 100)) pct = null;
-var dcaAmt = item.dcaAmount != null && item.dcaAmount !== '' ? Number(item.dcaAmount) : 0;
-if (!Number.isFinite(dcaAmt) || dcaAmt < 0 || dcaAmt > 1e8) dcaAmt = 0;
-var lastDate = typeof item.lastDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(item.lastDate)
-? item.lastDate : '';
-var id = typeof item.id === 'string' && item.id.trim()
-? item.id.trim().slice(0, 64)
-: ('fh_' + code + '_' + Math.random().toString(36).slice(2, 8));
-return {
-id: id,
-code: code,
-name: typeof item.name === 'string' ? item.name.trim().slice(0, 80) : '',
-shares: +shares.toFixed(4),
-cost: +cost.toFixed(2),
-lastNav: +lastNav.toFixed(4),
-lastDate: lastDate,
-changePct: pct === null ? null : +pct.toFixed(2),
-dcaAmount: +dcaAmt.toFixed(2)
-};
-}
-function checkedFundHoldings(raw){
-if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw Error('基金持仓格式有误');
-var out = Object.create(null);
-Object.keys(raw).forEach(function(id){
-var rows = raw[id];
-if (!id || !Array.isArray(rows) || rows.length > 30){
-throw Error('账户 ' + id + ' 的持仓格式有误，每个账户最多 30 条，请核对后导入');
-}
-if (!rows.length) return;
-out[id] = rows.map(function(row){
-var item = normalizeHoldingItem(row);
-if (!item || !validFundPosition(item.shares,item.lastNav) || !validFundCost(item.cost)){
-throw Error('账户 ' + id + ' 的基金持仓无效，请核对后导入');
-}
-return item;
-});
-});
-return out;
-}
-;
 function createMergeModel(today){
 function padIso(s){
 var m = /^(\d{4})-(\d{1,2})-(\d{1,2})/.exec(String(s || '').trim());
@@ -10418,46 +10253,7 @@ if (!rMap[k]) oneSide(k, lMap[k], false);
 });
 }
 compareList('account', lAccs, rAccs);
-var valuations = new Map(), grouped = new Set();
-function collectValuations(rows, side){
-rows.forEach(function(t){
-if (t.type !== 'adjust' || !/^val-[a-f0-9]{32}$/.test(t.id)) return;
-if (!valuations.has(t.accountId)) valuations.set(t.accountId, [[],[]]);
-valuations.get(t.accountId)[side].push(t);
-});
-}
-collectValuations(lTxs, 0);
-collectValuations(rTxs, 1);
-var localFunds = localData.fundHoldings || {}, remoteFunds = remoteData.fundHoldings || {};
-new Set(Object.keys(localFunds).concat(Object.keys(remoteFunds))).forEach(function(aid){
-var lh = localFunds[aid] || [], rh = remoteFunds[aid] || [];
-var pair = valuations.get(aid) || [[],[]], left = pair[0], right = pair[1];
-var order = function(a,b){ return a.id < b.id ? -1 : a.id > b.id ? 1 : 0; };
-var hasDeletion = useTombs && left.concat(right).some(function(t){
-return localTombs['tx:' + t.id] || remoteTombs['tx:' + t.id];
-});
-if (!localData.fundHoldings || !remoteData.fundHoldings) return;
-var withAdjustments = !hasDeletion && canonicalStr(left.sort(order)) !== canonicalStr(right.sort(order));
-if (!withAdjustments && canonicalStr(lh) === canonicalStr(rh)) return;
-if (withAdjustments) left.concat(right).forEach(function(t){ grouped.add(t.id); });
-function label(rows, list){
-var h = computeHoldingsSummary(list);
-var text = list.length ? list.length + ' 只 · 持仓 ' + maskMoney(h.totalValue) +
-(h.latestDate ? ' · 净值日 ' + h.latestDate : '') : '无持仓';
-return !withAdjustments ? text : text + ' · ' + rows.length +
-' 笔自动调整，合计 ' + maskMoney(rows.reduce(function(total,t){ return total + t.amount; },0));
-}
-var preferRemote = !lh.length || (rh.length && computeHoldingsSummary(rh).latestDate > computeHoldingsSummary(lh).latestDate);
-conflicts.push({uid:'valuation:' + aid, kind:'valuation', key:aid, mode:'both-changed',
-defaultChoice:preferRemote ? 'remote' : 'local',
-title:'基金估值 · ' + acctNameFrom(accMap,aid),
-diffFields:[withAdjustments ? '持仓与自动调整一起保留' : '基金持仓'],
-localSummary:label(left,lh), remoteSummary:label(right,rh),
-localItem:withAdjustments ? left : [], remoteItem:withAdjustments ? right : []});
-});
-function ungrouped(t){ return !grouped.has(t.id); }
-var comparableTxs = grouped.size ? [lTxs.filter(ungrouped), rTxs.filter(ungrouped)] : [lTxs,rTxs];
-compareList('tx', comparableTxs[0], comparableTxs[1]);
+compareList('tx', lTxs, rTxs);
 var lModes = localData.forecastModes, rModes = remoteData.forecastModes;
 if (rModes || lModes){
 var lExpenses = new Map(lTxs.filter(function(t){ return t.type === 'expense'; }).map(function(t){ return [t.id,t]; }));
@@ -10534,7 +10330,7 @@ localItem: lVal, remoteItem: rVal
 var dependencies = new Map();
 conflicts.forEach(function(c){
 if (c.kind === 'account' && c.mode !== 'both-changed'){
-dependencies.set(c.key, {conflict:c, tx:new Set(), rules:new Set(), holdings:new Set(), samples:[]});
+dependencies.set(c.key, {conflict:c, tx:new Set(), rules:new Set(), samples:[]});
 }
 });
 if (dependencies.size){
@@ -10550,14 +10346,11 @@ var key = 'dca:' + ruleKey(v);
 link(v.fromId,'rules',key); link(v.toId,'rules',key);
 });
 lFix.concat(rFix).forEach(function(v){ link(v.accountId,'rules','fixed:' + ruleKey(v)); });
-dependencies.forEach(function(dep, id){
-[localData, remoteData].forEach(function(data){
-((data.fundHoldings || {})[id] || []).forEach(function(h){ dep.holdings.add(h.id || h.code); });
-});
-if (!dep.tx.size && !dep.rules.size && !dep.holdings.size) return;
+dependencies.forEach(function(dep){
+if (!dep.tx.size && !dep.rules.size) return;
 var c = dep.conflict;
 c.defaultChoice = c.localItem ? 'local' : 'remote';
-c.impact = '关联 ' + dep.tx.size + ' 笔流水、' + dep.rules.size + ' 个规则版本、' + dep.holdings.size + ' 条持仓';
+c.impact = '关联 ' + dep.tx.size + ' 笔流水、' + dep.rules.size + ' 个规则版本';
 c.diffFields.push(c.impact);
 c.samples = dep.samples;
 });
@@ -10572,7 +10365,7 @@ totalLocalOnly: totalLocalOnly,
 isIdentical: totalRemoteNew === 0 && totalLocalOnly === 0 && conflicts.length === 0
 };
 Object.defineProperty(result, 'rows', {value:{
-accounts:[lAccs,rAccs], tx:comparableTxs,
+accounts:[lAccs,rAccs], tx:[lTxs,rTxs],
 dca:[lDca,rDca], fixed:[lFix,rFix],
 skips:[lSkips,rSkips], wishlist:[local.wishlist,remote.wishlist], quick:[local.quick,remote.quick]
 }});
@@ -10615,11 +10408,7 @@ mergedAccounts.forEach(function(a){
 var parentType = validAccIds[a.parent_account_id];
 if (a.type !== 'bankwealth' || (parentType !== 'deposit' && parentType !== 'bank')) a.parent_account_id = '';
 });
-var adjustments = [];
-diff.conflicts.forEach(function(c){
-if (c.kind === 'valuation') adjustments = adjustments.concat(choiceOf(c.uid,c.defaultChoice) === 'remote' ? c.remoteItem : c.localItem);
-});
-var mergedTxs = mergeByKey('tx', diff.rows.tx).concat(adjustments)
+var mergedTxs = mergeByKey('tx', diff.rows.tx)
 .filter(function(t){
 if (t.type === 'transfer'){
 return !!(validAccIds[t.accountId] && validAccIds[t.toAccountId] && t.accountId !== t.toAccountId);
@@ -10683,24 +10472,12 @@ merged[f] = choiceOf(conf.uid, conf.defaultChoice) === 'remote' ? remoteData[f] 
 merged[f] = (f in localData) ? localData[f] : remoteData[f];
 }
 });
-if (localData.fundHoldings || remoteData.fundHoldings){
-var holdings = Object.assign({}, remoteData.fundHoldings, localData.fundHoldings);
-diff.conflicts.forEach(function(c){
-if (c.kind !== 'valuation') return;
-var data = choiceOf(c.uid,c.defaultChoice) === 'remote' ? remoteData : localData;
-var list = data.fundHoldings[c.key];
-if (list && list.length) holdings[c.key] = list;
-else delete holdings[c.key];
-});
-Object.keys(holdings).forEach(function(id){ if (!validAccIds[id]) delete holdings[id]; });
-merged.fundHoldings = holdings;
-}
 var usedRemote = diff.conflicts.some(function(c){ return choiceOf(c.uid, c.defaultChoice) === 'remote'; });
 var usedLocal = diff.conflicts.some(function(c){ return choiceOf(c.uid, c.defaultChoice) === 'local'; });
 function shapeChanged(data){
 return ['accounts','transactions','dca','fixed','skips'].some(function(k){
 return merged[k].length !== (data[k] || []).length;
-}) || canonicalStr(merged.fundHoldings || {}) !== canonicalStr(data.fundHoldings || {});
+});
 }
 return {
 data: merged,
@@ -11383,9 +11160,9 @@ function createMergeReview(merge, buildMergedSnapshot, loadTombstones){
 const {canonicalStr, diffSnapshots} = merge;
 async function currentMergeInput(){
 var stored = await window.localDb.snapshot(undefined, true);
-var data = buildBackupPayload(normalize(stored.data), stored.data._funds.holdings).data, settings = {};
+var data = buildBackupPayload(normalize(stored.data)).data, settings = {};
 Object.keys(data).forEach(function(key){
-if (key !== 'fundHoldings' && !Object.prototype.hasOwnProperty.call(stored.data, key)) settings[key] = data[key];
+if (!Object.prototype.hasOwnProperty.call(stored.data, key)) settings[key] = data[key];
 });
 return {
 localData:data,
@@ -12561,942 +12338,6 @@ return state;
 }
 };
 ;
-var VAL_ENABLED_KEY = 'jz_valuation_enabled';
-var VAL_URL_KEY = 'jz_valuation_url';
-var VAL_HOLDINGS_KEY = 'jz_fund_holdings';
-var VAL_META_KEY = 'jz_valuation_meta';
-var VAL_PANEL_OPEN_KEY = 'jz_fund_panel_open';
-var fundCache = {holdings:{}, meta:{}};
-function copyFundData(data){ return JSON.parse(JSON.stringify(data)); }
-function loadFundHoldings(){
-if (window.localDb) return copyFundData(fundCache.holdings);
-try {
-var raw = lsGet(VAL_HOLDINGS_KEY);
-if (!raw) return {};
-return checkedFundHoldings(JSON.parse(raw));
-} catch(e){
-return {};
-}
-}
-function saveFundHoldings(map, meta){
-var clean = checkedFundHoldings(map);
-if (window.localDb) return commitFundEdits(clean, meta);
-if (meta) saveValuationMeta(meta);
-var value = Object.keys(clean).length ? JSON.stringify(clean) : null;
-lsSet(VAL_HOLDINGS_KEY, value);
-if (lsGet(VAL_HOLDINGS_KEY) !== value) throw new Error('持仓未能保存，请检查本机存储空间并重试');
-return clean;
-}
-async function commitFundEdits(holdings, meta){
-var base = fundCache, ids = new Set(Object.keys(base.holdings).concat(Object.keys(holdings)));
-var changes = [];
-ids.forEach(function(id){
-var before = JSON.stringify(base.holdings[id] || []), list = holdings[id] || [];
-var changed = JSON.stringify(list) !== before;
-var state = meta ? meta[id] : (changed ? null : base.meta[id]);
-if (changed || JSON.stringify(state) !== JSON.stringify(base.meta[id])){
-changes.push({id:id,before:before,list:list,meta:state});
-}
-});
-if (!changes.length) return holdings;
-await api('/api/funds',{method:'POST',body:{changes:changes}});
-if (fundCache !== base) await reload();
-else changes.forEach(function(change){ acceptFundRow(change.id,change.list,change.meta); });
-return holdings;
-}
-function acceptFundRow(id,list,meta){
-if (list.length) fundCache.holdings[id] = list;
-else delete fundCache.holdings[id];
-if (list.length && meta) fundCache.meta[id] = meta;
-else delete fundCache.meta[id];
-}
-function getAccountHoldings(aid){
-if (!aid) return [];
-if (window.localDb) return copyFundData(fundCache.holdings[aid] || []);
-return loadFundHoldings()[aid] || [];
-}
-function hasAnyFundHoldings(){
-var map = window.localDb ? fundCache.holdings : loadFundHoldings();
-var activeIds = {};
-(typeof activeAccounts === 'function' ? activeAccounts() : []).forEach(function(a){
-activeIds[a.id] = 1;
-});
-return Object.keys(map).some(function(aid){
-return activeIds[aid] && map[aid] && map[aid].length > 0;
-});
-}
-function loadValuationMeta(){
-if (window.localDb) return copyFundData(fundCache.meta);
-try {
-var raw = lsGet(VAL_META_KEY);
-if (!raw) return {};
-var parsed = JSON.parse(raw);
-return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
-} catch(e){
-return {};
-}
-}
-function saveValuationMeta(meta){
-if (window.localDb) return commitFundEdits(loadFundHoldings(), meta);
-var clean = meta && typeof meta === 'object' && !Array.isArray(meta) ? meta : {};
-var value = Object.keys(clean).length ? JSON.stringify(clean) : null;
-lsSet(VAL_META_KEY, value);
-if (lsGet(VAL_META_KEY) !== value) throw new Error('估值进度未能保存，请检查本机存储空间');
-}
-function removeAccountHoldings(aid){
-if (!aid || window.localDb) return;
-var map = loadFundHoldings();
-if (map[aid]){
-delete map[aid];
-saveFundHoldings(map);
-}
-var meta = loadValuationMeta();
-if (meta[aid]){
-delete meta[aid];
-saveValuationMeta(meta);
-}
-}
-;
-function isValuationEnabled(){
-return lsGet(VAL_ENABLED_KEY) === '1';
-}
-function getValuationUrl(){
-return String(lsGet(VAL_URL_KEY) || '').trim().replace(/\/+$/, '');
-}
-function validValuationUrl(raw){
-var s = String(raw || '').trim().replace(/\/+$/, '');
-if (!s) return '';
-if (/^https:\/\/[^\s/$.?#].[^\s]*$/i.test(s)) return s;
-if (/^http:\/\/(?:127\.0\.0\.1|localhost)(?::\d{1,5})?(?:\/[^\s]*)?$/i.test(s)) return s;
-return '';
-}
-async function fetchFundQuote(code, customBaseUrl, controller){
-var c = String(code || '').trim();
-if (!/^\d{6}$/.test(c)) throw new Error('请输入 6 位数字基金代码');
-var base = validValuationUrl(customBaseUrl != null ? customBaseUrl : getValuationUrl());
-if (!base) throw new Error('请先在「数据 → 涨跌估值」配置有效的行情代理地址');
-var ctrl = controller || (typeof AbortController !== 'undefined' ? new AbortController() : null);
-var timer = ctrl ? setTimeout(function(){ ctrl.abort(); }, 10000) : null;
-var res;
-try {
-res = await fetch(base + '/?type=fund&code=' + encodeURIComponent(c), {
-method: 'GET',
-cache: 'no-store',
-signal: ctrl ? ctrl.signal : undefined
-});
-} catch(e){
-if (ctrl && ctrl.signal && ctrl.signal.aborted) throw new Error('行情接口请求超时，请检查网络或代理地址');
-throw new Error('无法连接行情代理接口，请检查地址与网络');
-} finally {
-if (timer) clearTimeout(timer);
-}
-var data;
-try { data = await res.json(); }
-catch(e){ throw new Error('行情接口返回格式异常（HTTP ' + res.status + '）'); }
-if (!res.ok || !data || !data.ok){
-throw new Error((data && data.error) || ('查询失败（HTTP ' + res.status + '）'));
-}
-if (data.code && data.code !== c) throw new Error('返回的基金代码不一致，请重新查询');
-var nav = Number(data.nav);
-if (!Number.isFinite(nav) || nav < 0.0001 || nav > 1e6) throw new Error('未获取到有效净值');
-return {
-code: c,
-name: typeof data.name === 'string' ? data.name.trim() : '',
-fundType: typeof data.fundType === 'string' ? data.fundType.trim() : '',
-date: typeof data.date === 'string' ? data.date : '',
-nav: +nav.toFixed(4),
-changePct: data.changePct != null && Number.isFinite(Number(data.changePct)) ? +Number(data.changePct).toFixed(2) : null
-};
-}
-async function holdingQuotes(list, cache){
-var codes = Array.from(new Set(list.map(function(h){ return h.code; })));
-async function worker(){
-while (codes.length){
-var code = codes.shift();
-if (!cache.has(code)) cache.set(code, fetchFundQuote(code));
-try { await cache.get(code); } catch(e){ /* 所有请求结束后统一抛出 */ }
-}
-}
-await Promise.all([worker(), worker(), worker()]);
-return Promise.all(list.map(function(h){ return cache.get(h.code); }));
-}
-;
-var _valSyncing = false;
-async function valuationEntryId(aid, before, after){
-var periods = before.map(function(h, i){
-return [h.id, h.code, h.lastDate, h.lastNav, after[i].lastDate];
-}).sort(function(a,b){ return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0; });
-var bytes = new TextEncoder().encode(JSON.stringify([aid, periods]));
-return 'val-' + await digestHex(bytes, 16);
-}
-async function syncAccountValuation(aid, opts){
-opts = opts || {};
-var a = typeof accountById === 'function' ? accountById(aid) : null;
-if (!a || a.archived) return {updated: false, checked: 0};
-var list = getAccountHoldings(aid);
-if (!list.length) return {updated: false, checked: 0};
-var before = JSON.stringify(list), base = fundCache;
-var detail = {stage:'quotes'};
-try {
-var quotes = await holdingQuotes(list, opts.quoteCache || new Map());
-var bookBal = (typeof currentBalances === 'function' ? currentBalances()[aid] : 0) || 0;
-var asOf = today(), plan = planFundValuation(list, quotes, bookBal, asOf, !!opts.force);
-var nextBal = plan.nextBal, latestDate = plan.latestDate;
-var changed = Math.round(nextBal * 100) !== Math.round(bookBal * 100);
-var valuationId = changed && window.localDb ? await valuationEntryId(aid, list, plan.list) : '';
-detail = {stage:'commit', date:latestDate, before:bookBal, after:nextBal,
-delta:+(nextBal - bookBal).toFixed(2), transactionId:valuationId};
-if (JSON.stringify(getAccountHoldings(aid)) !== before) throw Error('持仓已变化，请重新刷新估值');
-var progress = {
-lastTotalValue:plan.totalValue, lastSyncDate:latestDate,
-lastCheckedDay:asOf, checkedAt:Date.now(), pendingQuote:plan.pendingQuote
-};
-var revRes = {changed:false};
-if (window.localDb || changed){
-var body = {account_id:aid, date:asOf, value:nextBal, expectedBalance:bookBal,
-valuationId:valuationId, note:'基金估值 ' + latestDate};
-if (window.localDb) body.valuation = {before:before,list:plan.list,meta:progress};
-revRes = await api('/api/revalue', {method:'POST',body:body});
-}
-} catch(e){
-if (window.localDb){
-try { await window.localDb.recordFundFailure(aid,before,detail); }
-catch(logError){ console.warn('无法记录本次估值失败',logError); }
-}
-throw e;
-}
-if (window.localDb){
-if (base === fundCache) acceptFundRow(aid,checkedFundHoldings({[aid]:plan.list})[aid],progress);
-else await reload();
-} else {
-var map = loadFundHoldings();
-map[aid] = plan.list;
-var meta = loadValuationMeta();
-meta[aid] = progress;
-saveFundHoldings(map,meta);
-}
-return {
-updated: !!revRes.changed,
-checked: list.length,
-nextBal: nextBal,
-diff: +(nextBal - bookBal).toFixed(2),
-latestDate: latestDate
-};
-}
-async function syncAllValuations(opts){
-opts = opts || {};
-if (!isValuationEnabled()) return {updatedAccounts: 0, errors: []};
-if (!getValuationUrl()){
-if (!opts.silent) alert('请先在「数据 → 涨跌估值」填写 Cloudflare Worker 接口地址。');
-return {updatedAccounts: 0, errors: []};
-}
-if (_valSyncing) return {updatedAccounts: 0, errors: []};
-var map = loadFundHoldings();
-var active = typeof activeAccounts === 'function' ? activeAccounts() : [];
-var targets = active.filter(function(a){ return map[a.id] && map[a.id].length > 0; });
-if (!targets.length){
-if (!opts.silent) alert('当前没有绑定基金持仓的账户。');
-return {updatedAccounts: 0, errors: []};
-}
-var meta = loadValuationMeta();
-if (!opts.force){
-targets = targets.filter(function(a){
-var last = meta[a.id];
-return !last || !!last.pending || last.lastCheckedDay !== today() ||
-(last.pendingQuote !== false && Date.now() - (last.checkedAt || 0) >= 30 * 60000);
-});
-if (!targets.length) return {updatedAccounts: 0, errors: []};
-}
-opts = Object.assign({}, opts, {quoteCache:new Map()});
-_valSyncing = true;
-var btn = document.getElementById('ov-val-refresh');
-var prevLabel = btn ? btn.textContent : '';
-if (btn){ btn.disabled = true; btn.textContent = '刷新中…'; }
-var updatedAccounts = 0;
-var errors = [];
-try {
-for (var i = 0; i < targets.length; i++){
-try {
-var r = await syncAccountValuation(targets[i].id, opts);
-if (r.updated) updatedAccounts++;
-} catch(e){
-errors.push(targets[i].name + '：' + ((e && e.message) || '拉取失败'));
-}
-}
-if ((updatedAccounts > 0 || errors.length) && typeof reload === 'function'){
-await reload();
-} else if (typeof renderOverview === 'function'){
-renderOverview();
-}
-if (!opts.silent){
-if (errors.length){
-alert.error('部分账户刷新失败：\n' + errors.join('\n'));
-} else if (updatedAccounts > 0){
-alert('已按最新收盘净值更新 ' + updatedAccounts + ' 个账户余额。');
-} else {
-alert('本次未发现需要调整余额的新净值。');
-}
-}
-return {updatedAccounts: updatedAccounts, errors: errors};
-} finally {
-_valSyncing = false;
-if (btn){ btn.disabled = false; btn.textContent = prevLabel || '刷新估值'; }
-}
-}
-;
-function openHoldingsModal(aid){
-if (!isValuationEnabled()) return;
-var a = typeof accountById === 'function' ? accountById(aid) : null;
-if (!a) return;
-var quoteState = null;
-function renderListHtml(){
-var list = getAccountHoldings(aid);
-var sum = computeHoldingsSummary(list);
-if (!list.length){
-return '<div class="fh-empty">还没有绑定基金，填下方基金代码和当前市值即可添加。</div>';
-}
-var headSummary = (typeof privacyOn !== 'undefined' && privacyOn)
-? ('共 ' + sum.count + ' 只基金 · 金额已隐藏')
-: ('共 ' + sum.count + ' 只基金 · 估算总市值 <b>' + money(sum.totalValue) + '</b>');
-var itemsHtml = list.map(function(h){
-var val = +(h.shares * h.lastNav).toFixed(2);
-var profit = +(val - h.cost).toFixed(2);
-var pCls = profit > 0.005 ? 'val-up' : (profit < -0.005 ? 'val-down' : 'val-flat');
-var pSign = profit > 0.005 ? '+' : (profit < -0.005 ? '-' : '');
-var metricHtml = (typeof privacyOn !== 'undefined' && privacyOn)
-? '<span class="muted small">市值与盈亏已隐藏</span>'
-: ('<strong>' + money(val) + '</strong>' +
-'<span class="fh-profit ' + pCls + '">' + pSign + money(Math.abs(profit)) + '</span>');
-var subMeta = (typeof privacyOn !== 'undefined' && privacyOn)
-? ('代码 ' + esc(h.code) + (h.lastDate ? ' · 净值日 ' + esc(h.lastDate) : ''))
-: ('代码 ' + esc(h.code) + ' · 净值 ' + h.lastNav.toFixed(4) +
-(h.lastDate ? ' (' + esc(h.lastDate.slice(5)) + ')' : '') +
-' · 约 ' + h.shares + ' 份');
-var isPriv = typeof privacyOn !== 'undefined' && privacyOn;
-var hasDca = h.dcaAmount > 0;
-var dcaVal = hasDca && !isPriv ? String(h.dcaAmount) : '';
-return '<div class="fh-item">' +
-'<div class="fh-item-head">' +
-'<div class="fh-item-main">' +
-'<div class="fh-item-title">' + esc(h.name || ('基金 ' + h.code)) + '</div>' +
-'<div class="fh-item-meta">' + subMeta + '</div>' +
-'</div>' +
-'<div class="fh-item-nums">' + metricHtml + '</div>' +
-'</div>' +
-'<div class="fh-item-foot">' +
-'<label class="rb-sw fh-dca-sw">' +
-'<input type="checkbox" data-fh-dca-toggle="' + esc(h.id) + '"' + (hasDca ? ' checked' : '') + '>' +
-'<span>定投</span>' +
-'</label>' +
-'<div class="fh-dca-inline" data-fh-dca-wrap="' + esc(h.id) + '"' + (hasDca ? '' : ' hidden') + '>' +
-'<span class="fh-dca-lab">每工作日</span>' +
-'<span class="fh-dca-box"><span class="fh-dca-yen">¥</span>' +
-'<input type="number" class="fh-dca-input" placeholder="' + (isPriv && hasDca ? '留空保留' : '') + '" step="0.01" min="0" inputmode="decimal" data-fh-dca="' + esc(h.id) + '" value="' + esc(dcaVal) + '">' +
-'</span>' +
-'</div>' +
-'<span class="spacer"></span>' +
-'<button type="button" class="fh-edit-btn" data-fh-edit="' + esc(h.id) + '" aria-expanded="false">编辑</button>' +
-'<button type="button" class="fh-del-btn" data-fh-del="' + esc(h.id) + '">解绑</button>' +
-'</div>' +
-'<div class="fh-edit-panel" data-fh-edit-panel="' + esc(h.id) + '" hidden>' +
-'<div class="fh-edit-grid">' +
-'<label class="fh-edit-field"><span>投入本金 (¥)</span>' +
-'<input type="number" class="fh-edit-input" step="0.01" min="0" inputmode="decimal" data-fh-edit-cost="' + esc(h.id) + '" value="' + esc(isPriv ? '' : String(h.cost)) + '"' + (isPriv ? ' placeholder="留空保留"' : '') + '>' +
-'</label>' +
-'<label class="fh-edit-field"><span>当前市值 (¥)</span>' +
-'<input type="number" class="fh-edit-input" step="0.01" min="0.01" inputmode="decimal" data-fh-edit-val="' + esc(h.id) + '" value="' + esc(isPriv ? '' : String(val)) + '"' + (isPriv ? ' placeholder="留空保留"' : '') + '>' +
-'</label>' +
-'</div>' +
-'<div class="fh-edit-actions">' +
-(isPriv ? '<span class="muted small">留空则保持原值</span><span class="spacer"></span>' : '') +
-'<button type="button" class="btn btn-sm" data-fh-edit-cancel="' + esc(h.id) + '">取消</button>' +
-'<button type="button" class="btn btn-primary btn-sm" data-fh-edit-save="' + esc(h.id) + '">保存</button>' +
-'</div>' +
-'</div>' +
-'</div>';
-}).join('');
-return '<div class="fh-summary-bar">' + headSummary + '</div><div class="fh-list">' + itemsHtml + '</div>';
-}
-var body =
-'<div id="fh-list-wrap">' + renderListHtml() + '</div>' +
-'<div class="fh-add-card">' +
-'<div class="fh-add-title">添加基金持仓</div>' +
-'<div class="field">' +
-'<label for="fh-code">基金代码（6位数字）</label>' +
-'<div class="fh-code-row">' +
-'<input type="text" id="fh-code" inputmode="numeric" maxlength="6" autocomplete="off">' +
-'<button type="button" class="btn btn-sm" id="fh-lookup">查询净值</button>' +
-'</div>' +
-'</div>' +
-'<div id="fh-quote-box" class="fh-quote-box" hidden></div>' +
-'<div class="fh-grid">' +
-'<div class="field"><label for="fh-value">当前持仓金额 / 市值 (¥)</label>' +
-'<input type="number" id="fh-value" step="0.01" min="0.01" inputmode="decimal"></div>' +
-'<div class="field"><label for="fh-cost">投入本金（选填，¥）</label>' +
-'<input type="number" id="fh-cost" step="0.01" min="0" inputmode="decimal"></div>' +
-'</div>' +
-'<label class="rb-sw fh-dca-sw-add" for="fh-dca-on"><input type="checkbox" id="fh-dca-on"><span>设为工作日定投</span></label>' +
-'<div class="field" id="fh-dca-field" hidden><label for="fh-dca">每工作日定投金额 (¥)</label>' +
-'<input type="number" id="fh-dca" step="0.01" min="0" inputmode="decimal"></div>' +
-'<div class="field" id="fh-manual-nav-wrap" hidden>' +
-'<label for="fh-manual-nav">最新单位净值（未配置代理时可手动填）</label>' +
-'<input type="number" id="fh-manual-nav" step="0.0001" min="0.0001" inputmode="decimal">' +
-'</div>' +
-'<div id="fh-calc-hint" class="muted small"></div>' +
-'<div class="fh-add-actions">' +
-'<button type="button" class="btn btn-primary btn-sm" id="fh-add-btn">添加到此账户</button>' +
-'</div>' +
-'</div>';
-openModal('基金持仓 · ' + a.name, body, function(){ return true; }, '完成', true, 'btn');
-var listWrap = document.getElementById('fh-list-wrap');
-var codeEl = document.getElementById('fh-code');
-var lookupBtn = document.getElementById('fh-lookup');
-var quoteBox = document.getElementById('fh-quote-box');
-var valEl = document.getElementById('fh-value');
-var costEl = document.getElementById('fh-cost');
-var dcaOnEl = document.getElementById('fh-dca-on');
-var dcaFieldEl = document.getElementById('fh-dca-field');
-var dcaEl = document.getElementById('fh-dca');
-var manualWrap = document.getElementById('fh-manual-nav-wrap');
-if (dcaOnEl && dcaFieldEl){
-dcaOnEl.addEventListener('change', function(){
-dcaFieldEl.hidden = !dcaOnEl.checked;
-if (!dcaOnEl.checked && dcaEl) dcaEl.value = '';
-});
-}
-var manualNavEl = document.getElementById('fh-manual-nav');
-var hintEl = document.getElementById('fh-calc-hint');
-var addBtn = document.getElementById('fh-add-btn');
-if (!getValuationUrl() && manualWrap){
-manualWrap.hidden = false;
-}
-function updateCalcHint(){
-if (!hintEl) return;
-var mv = Number(valEl && valEl.value);
-var nav = quoteState ? quoteState.nav : Number(manualNavEl && manualNavEl.value);
-if (!Number.isFinite(mv) || mv <= 0 || !Number.isFinite(nav) || nav <= 0){
-hintEl.textContent = '';
-return;
-}
-if (typeof privacyOn !== 'undefined' && privacyOn){
-hintEl.textContent = '将按最新净值自动折算份额用于后续收盘估值。';
-return;
-}
-var shares = +(mv / nav).toFixed(4);
-hintEl.textContent = '将按净值 ' + nav.toFixed(4) + ' 自动折算约 ' + shares + ' 份，后续随收盘净值自动计算涨跌。';
-}
-var edits = Promise.resolve();
-function persistEdit(change, syncDate){
-edits = edits.then(async function(){
-try {
-var map = loadFundHoldings(), meta = loadValuationMeta();
-var list = change(map[aid] || []);
-if (list.length){
-map[aid] = list;
-meta[aid] = Object.assign({}, meta[aid], {lastTotalValue:computeHoldingsSummary(list).totalValue});
-if (syncDate) meta[aid].lastSyncDate = syncDate;
-} else {
-delete map[aid];
-delete meta[aid];
-}
-await saveFundHoldings(map,meta);
-return true;
-} catch(e){
-alert.error(e.message);
-if (!closed){ listWrap.innerHTML = renderListHtml(); bindListControls(); }
-return false;
-}
-});
-return edits;
-}
-function saveDcaAmount(hid, amount){
-return persistEdit(function(list){
-var holding = list.find(function(item){ return item.id === hid; });
-if (!holding) throw Error('持仓已变化，请重新打开后再修改');
-holding.dcaAmount = amount;
-return list;
-});
-}
-function bindListControls(){
-if (!listWrap) return;
-listWrap.querySelectorAll('[data-fh-edit]').forEach(function(btn){
-btn.addEventListener('click', function(){
-var hid = btn.getAttribute('data-fh-edit');
-var panel = listWrap.querySelector('[data-fh-edit-panel="' + hid + '"]');
-if (!panel) return;
-var opening = panel.hidden;
-panel.hidden = !opening;
-btn.setAttribute('aria-expanded', opening ? 'true' : 'false');
-btn.textContent = opening ? '收起' : '编辑';
-});
-});
-listWrap.querySelectorAll('[data-fh-edit-cancel]').forEach(function(btn){
-btn.addEventListener('click', function(){
-var hid = btn.getAttribute('data-fh-edit-cancel');
-var panel = listWrap.querySelector('[data-fh-edit-panel="' + hid + '"]');
-var toggle = listWrap.querySelector('[data-fh-edit="' + hid + '"]');
-if (panel) panel.hidden = true;
-if (toggle){
-toggle.setAttribute('aria-expanded', 'false');
-toggle.textContent = '编辑';
-}
-});
-});
-listWrap.querySelectorAll('[data-fh-edit-save]').forEach(function(btn){
-btn.addEventListener('click', async function(){
-var hid = btn.getAttribute('data-fh-edit-save');
-var costInp = listWrap.querySelector('[data-fh-edit-cost="' + hid + '"]');
-var valInp = listWrap.querySelector('[data-fh-edit-val="' + hid + '"]');
-var isPriv = typeof privacyOn !== 'undefined' && privacyOn;
-var rawCost = costInp ? String(costInp.value || '').trim() : '';
-var rawVal = valInp ? String(valInp.value || '').trim() : '';
-if (isPriv && rawCost === '' && rawVal === ''){
-var p = listWrap.querySelector('[data-fh-edit-panel="' + hid + '"]');
-var t = listWrap.querySelector('[data-fh-edit="' + hid + '"]');
-if (p) p.hidden = true;
-if (t){ t.setAttribute('aria-expanded', 'false'); t.textContent = '编辑'; }
-return;
-}
-var nextCost = null;
-if (rawCost !== '' || !isPriv){
-var cNum = Number(rawCost);
-if (rawCost === '' || !validMoney(cNum) || cNum < 0 || cNum > 1e8){
-alert('投入本金格式无效，请核对到分');
-return;
-}
-nextCost = +cNum.toFixed(2);
-}
-var nextVal = null;
-if (rawVal !== '' || !isPriv){
-var vNum = Number(rawVal);
-if (rawVal === '' || !validMoney(vNum) || vNum <= 0 || vNum > 1e8){
-alert('当前市值格式无效，请核对到分');
-return;
-}
-nextVal = +vNum.toFixed(2);
-}
-btn.disabled = true;
-try {
-var saved = await persistEdit(function(list){
-var holding = list.find(function(item){ return item.id === hid; });
-if (!holding) throw Error('持仓已变化，请重新打开后再修改');
-if (nextCost !== null) holding.cost = nextCost;
-if (nextVal !== null){
-var oldVal = +(holding.shares * holding.lastNav).toFixed(2);
-if (isPriv || Math.abs(nextVal - oldVal) >= 0.01){
-holding.shares = +(nextVal / holding.lastNav).toFixed(4);
-}
-}
-return list;
-});
-if (!saved || closed) return;
-listWrap.innerHTML = renderListHtml();
-bindListControls();
-if (typeof renderOverview === 'function') renderOverview();
-updateValuationRefreshBtn();
-} finally {
-if (!closed) btn.disabled = false;
-}
-});
-});
-listWrap.querySelectorAll('[data-fh-del]').forEach(function(btn){
-btn.addEventListener('click', async function(){
-var delId = btn.getAttribute('data-fh-del');
-var saved = await persistEdit(function(list){
-return list.filter(function(item){ return item.id !== delId; });
-});
-if (!saved || closed) return;
-listWrap.innerHTML = renderListHtml();
-bindListControls();
-if (typeof renderOverview === 'function') renderOverview();
-updateValuationRefreshBtn();
-});
-});
-listWrap.querySelectorAll('[data-fh-dca-toggle]').forEach(function(chk){
-chk.addEventListener('change', function(){
-var hid = chk.getAttribute('data-fh-dca-toggle');
-var wrap = listWrap.querySelector('[data-fh-dca-wrap="' + hid + '"]');
-var inp = listWrap.querySelector('[data-fh-dca="' + hid + '"]');
-var turningOn = !!chk.checked;
-if (wrap) wrap.hidden = !turningOn;
-if (!turningOn){
-if (inp) inp.value = '';
-saveDcaAmount(hid,0);
-}
-});
-});
-listWrap.querySelectorAll('[data-fh-dca]').forEach(function(inp){
-inp.addEventListener('change', function(){
-var hid = inp.getAttribute('data-fh-dca');
-var raw = String(inp.value || '').trim();
-if (privacyOn && raw === '') return;
-var num = raw === '' ? 0 : Number(raw);
-if (!validMoney(num) || num < 0 || num > 1e8){ alert('定投金额无效，请核对到分'); return; }
-saveDcaAmount(hid,+num.toFixed(2));
-});
-});
-}
-bindListControls();
-var lookupSeq = 0, controller = null, closed = false;
-function resetLookup(){
-lookupSeq++;
-if (controller) controller.abort();
-controller = quoteState = null;
-if (manualNavEl) manualNavEl.value = '';
-if (manualWrap) manualWrap.hidden = !!getValuationUrl();
-if (quoteBox){ quoteBox.hidden = true; quoteBox.textContent = ''; }
-if (hintEl) hintEl.textContent = '';
-if (lookupBtn){ lookupBtn.disabled = false; lookupBtn.textContent = '查询净值'; }
-if (addBtn) addBtn.disabled = false;
-}
-modalCleanup = function(){ closed = true; resetLookup(); };
-async function doLookup(){
-resetLookup();
-var seq = lookupSeq;
-var code = codeEl ? codeEl.value.trim() : '';
-if (!/^\d{6}$/.test(code)){
-if (quoteBox){
-quoteBox.hidden = false;
-quoteBox.className = 'fh-quote-box is-err';
-quoteBox.textContent = '请输入 6 位数字基金代码。';
-}
-return;
-}
-if (!getValuationUrl()){
-if (manualWrap) manualWrap.hidden = false;
-if (quoteBox){
-quoteBox.hidden = false;
-quoteBox.className = 'fh-quote-box is-err';
-quoteBox.textContent = '未配置行情代理地址：可先在「数据 → 涨跌估值」填写，或直接在下方手动填最新净值。';
-}
-return;
-}
-if (lookupBtn){ lookupBtn.disabled = true; lookupBtn.textContent = '查询中…'; }
-if (addBtn) addBtn.disabled = true;
-controller = typeof AbortController === 'undefined' ? null : new AbortController();
-try {
-var q = await fetchFundQuote(code, null, controller);
-if (seq !== lookupSeq || closed || codeEl.value.trim() !== code) return;
-if (q.code !== code) throw new Error('基金代码已变化，请重新查询');
-quoteState = q;
-if (manualNavEl) manualNavEl.value = '';
-if (quoteBox){
-quoteBox.hidden = false;
-quoteBox.className = 'fh-quote-box is-ok';
-var navInfo = (typeof privacyOn !== 'undefined' && privacyOn)
-? ('净值日 ' + (q.date || '未知'))
-: ('最新净值 ' + q.nav.toFixed(4) + (q.date ? ' (' + q.date + ')' : '') +
-(q.changePct !== null ? ' · 日涨跌 ' + (q.changePct > 0 ? '+' : '') + q.changePct + '%' : ''));
-quoteBox.innerHTML = '<strong>' + esc(q.name || ('基金 ' + q.code)) + '</strong>' +
-(q.fundType ? '<span class="fh-type">' + esc(q.fundType) + '</span>' : '') +
-'<div class="small muted">' + esc(navInfo) + '</div>';
-}
-updateCalcHint();
-} catch(e){
-if (seq !== lookupSeq || closed) return;
-quoteState = null;
-if (manualWrap) manualWrap.hidden = false;
-if (quoteBox){
-quoteBox.hidden = false;
-quoteBox.className = 'fh-quote-box is-err';
-quoteBox.textContent = (e && e.message) || '查询失败，请稍后重试。';
-}
-} finally {
-if (seq !== lookupSeq || closed) return;
-controller = null;
-if (addBtn) addBtn.disabled = false;
-if (lookupBtn){ lookupBtn.disabled = false; lookupBtn.textContent = '查询净值'; }
-}
-}
-if (lookupBtn) lookupBtn.addEventListener('click', doLookup);
-if (codeEl){
-codeEl.addEventListener('input', function(){
-resetLookup();
-if (/^\d{6}$/.test(codeEl.value.trim()) && getValuationUrl()) doLookup();
-});
-}
-if (valEl) valEl.addEventListener('input', updateCalcHint);
-if (manualNavEl) manualNavEl.addEventListener('input', updateCalcHint);
-if (addBtn){
-addBtn.addEventListener('click', async function(){
-var code = codeEl ? codeEl.value.trim() : '';
-if (!/^\d{6}$/.test(code)){ alert('请输入 6 位数字基金代码'); return; }
-var mv = Number(valEl && valEl.value);
-if (!validMoney(mv) || mv <= 0){ alert('请输入有效的当前持仓金额（市值）'); return; }
-var rawCost = costEl ? String(costEl.value).trim() : '';
-var cost = rawCost === '' ? mv : Number(rawCost);
-if (!validMoney(cost) || cost < 0){ alert('投入本金格式无效'); return; }
-var rawDca = (dcaOnEl && dcaOnEl.checked && dcaEl) ? String(dcaEl.value).trim() : '';
-var dcaAmt = rawDca === '' ? 0 : Number(rawDca);
-if (!validMoney(dcaAmt) || dcaAmt < 0 || dcaAmt > 1e8){ alert('工作日定投金额格式无效'); return; }
-if (closed || addBtn.disabled) return;
-if (!quoteState && getValuationUrl() && !(manualNavEl && manualNavEl.value)){
-var request = doLookup(), seq = lookupSeq;
-await request;
-if (closed || seq !== lookupSeq || codeEl.value.trim() !== code) return;
-}
-if (quoteState && quoteState.code !== code){ alert('请重新查询该基金'); return; }
-var nav = quoteState ? quoteState.nav : Number(manualNavEl && manualNavEl.value);
-if (!Number.isFinite(nav) || nav <= 0){
-alert('请先查询最新净值，或手动填写单位净值');
-return;
-}
-var shares = +(mv / nav).toFixed(4);
-var item = normalizeHoldingItem({
-id: 'fh_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6),
-code: code,
-name: quoteState ? quoteState.name : '',
-shares: shares,
-cost: cost,
-lastNav: nav,
-lastDate: quoteState && quoteState.date ? quoteState.date : today(),
-changePct: quoteState ? quoteState.changePct : null,
-dcaAmount: dcaAmt
-});
-if (!item){ alert('持仓参数无效，请核对后重试'); return; }
-addBtn.disabled = true;
-try {
-var saved = await persistEdit(function(list){
-if (list.length >= 30) throw Error('每个账户最多绑定 30 条持仓，请先整理已有持仓。');
-return list.concat(item);
-}, item.lastDate);
-if (!saved || closed) return;
-} finally { if (!closed) addBtn.disabled = false; }
-resetLookup();
-if (codeEl) codeEl.value = '';
-if (valEl) valEl.value = '';
-if (costEl) costEl.value = '';
-if (dcaEl) dcaEl.value = '';
-if (dcaOnEl) dcaOnEl.checked = false;
-if (dcaFieldEl) dcaFieldEl.hidden = true;
-if (quoteBox) quoteBox.hidden = true;
-if (hintEl) hintEl.textContent = '';
-listWrap.innerHTML = renderListHtml();
-bindListControls();
-if (typeof renderOverview === 'function') renderOverview();
-updateValuationRefreshBtn();
-});
-}
-}
-;
-function isFundPanelOpen(){
-return lsGet(VAL_PANEL_OPEN_KEY) === '1';
-}
-function toggleFundPanelOpen(){
-lsSet(VAL_PANEL_OPEN_KEY, isFundPanelOpen() ? null : '1');
-renderFundAnalysisPanel();
-}
-function renderAccountHoldingsUi(aid){
-if (!isValuationEnabled()) return {btn: '', sub: ''};
-var list = getAccountHoldings(aid);
-var count = list.length;
-var btnLabel = count ? ('持仓 ' + count) : '绑定基金';
-var btn = '<button type="button" class="acct-hold-btn' + (count ? ' has-items' : '') +
-'" data-act="acct-holdings" data-id="' + esc(aid) + '">' + esc(btnLabel) + '</button>';
-return {btn: btn, sub: ''};
-}
-var FP_BAR_COLORS = ['#3b82f6', '#10b981', '#f59e0b', '#8b5cf6', '#ec4899', '#06b6d4'];
-function renderFundAnalysisPanel(){
-var panel = document.getElementById('ov-fund-panel');
-if (!panel) return;
-if (!isValuationEnabled()){
-panel.hidden = true;
-panel.innerHTML = '';
-return;
-}
-panel.hidden = false;
-var active = typeof activeAccounts === 'function' ? activeAccounts() : [];
-var map = loadFundHoldings();
-var items = [];
-active.forEach(function(a){
-var list = map[a.id] || [];
-list.forEach(function(h){
-var val = +(h.shares * h.lastNav).toFixed(2);
-var profit = +(val - h.cost).toFixed(2);
-var pct = h.cost > 0 ? +((profit / h.cost) * 100).toFixed(2) : 0;
-items.push({
-aid: a.id,
-acctName: a.name,
-code: h.code,
-name: h.name || ('基金 ' + h.code),
-shares: h.shares,
-cost: h.cost,
-lastNav: h.lastNav,
-lastDate: h.lastDate,
-changePct: h.changePct,
-value: val,
-profit: profit,
-profitPct: pct
-});
-});
-});
-if (!items.length){
-panel.innerHTML =
-'<div class="card-head"><h3>基金持仓</h3><span class="spacer"></span></div>' +
-'<div class="fh-empty">点击上方账户行的「绑定基金」添加持仓后，这里会汇总展示总市值、盈亏与占比。</div>';
-return;
-}
-var isPriv = typeof privacyOn !== 'undefined' && privacyOn;
-var totalValue = 0, totalCost = 0, latestDate = '';
-items.forEach(function(it){
-totalValue += it.value;
-totalCost += it.cost;
-if (it.lastDate && it.lastDate > latestDate) latestDate = it.lastDate;
-});
-totalValue = +totalValue.toFixed(2);
-totalCost = +totalCost.toFixed(2);
-var totalProfit = +(totalValue - totalCost).toFixed(2);
-var totalPct = totalCost > 0 ? +((totalProfit / totalCost) * 100).toFixed(2) : 0;
-items.sort(function(x, y){
-if (isPriv) return x.code < y.code ? -1 : (x.code > y.code ? 1 : 0);
-return y.value - x.value;
-});
-var pCls = isPriv ? '' : (totalProfit > 0.005 ? ' val-up' : (totalProfit < -0.005 ? ' val-down' : ' val-flat'));
-var pSign = totalProfit > 0.005 ? '+' : (totalProfit < -0.005 ? '-' : '');
-var pctText = (totalProfit > 0.005 ? '+' : '') + totalPct.toFixed(2) + '%';
-var heroHtml = '<div class="fp-hero">' +
-'<div class="fp-hero-main">' +
-'<span class="fp-hero-lab">持仓总市值</span>' +
-'<b class="fp-hero-val">' + (isPriv ? '••••' : money(totalValue)) + '</b>' +
-'<span class="fp-hero-cost">投入 ' + (isPriv ? '••••' : money(totalCost)) + '</span>' +
-'</div>' +
-'<div class="fp-hero-profit">' +
-'<span class="fp-hero-lab">累计盈亏</span>' +
-'<b class="fp-hero-pval' + pCls + '">' + (isPriv ? '••••' : (pSign + money(Math.abs(totalProfit)))) + '</b>' +
-(isPriv ? '' : '<span class="fp-pct-chip' + pCls + '">' + pctText + '</span>') +
-'</div>' +
-'</div>';
-var barHtml = '';
-if (!isPriv && totalValue > 0){
-barHtml = '<div class="fp-bar" aria-label="各基金市值占比">' + items.map(function(it, idx){
-var w = Math.max(2, +((it.value / totalValue) * 100).toFixed(2));
-var c = FP_BAR_COLORS[idx % FP_BAR_COLORS.length];
-return '<span class="fp-bar-seg" style="width:' + w + '%;background:' + c + '" title="' + esc(it.name) + '"></span>';
-}).join('') + '</div>';
-}
-var listHtml = '<div class="fp-list">' + items.map(function(it, idx){
-var dotColor = isPriv ? 'var(--faint)' : FP_BAR_COLORS[idx % FP_BAR_COLORS.length];
-var rowCls = it.profit > 0.005 ? 'val-up' : (it.profit < -0.005 ? 'val-down' : 'val-flat');
-var rowSign = it.profit > 0.005 ? '+' : (it.profit < -0.005 ? '-' : '');
-var shareRatio = totalValue > 0 ? ((it.value / totalValue) * 100).toFixed(1) + '%' : '';
-var dayStr = '';
-if (!isPriv && it.changePct !== null){
-var dCls = it.changePct > 0 ? 'val-up' : (it.changePct < 0 ? 'val-down' : 'val-flat');
-dayStr = ' · <span class="' + dCls + '">日 ' + (it.changePct > 0 ? '+' : '') + it.changePct.toFixed(2) + '%</span>';
-}
-var metaLine = isPriv
-? ('<span>' + esc(it.code) + ' · ' + esc(it.acctName) + (it.lastDate ? ' · ' + esc(it.lastDate.slice(5)) : '') + '</span>')
-: ('<span>' + esc(it.code) + ' · ' + esc(it.acctName) + ' · ' + shareRatio + dayStr + '</span>');
-var rightCol = isPriv
-? '<div class="fp-row-right"><span class="muted small">已隐藏</span></div>'
-: ('<div class="fp-row-right"><b>' + money(it.value) + '</b>' +
-'<span class="fp-row-profit ' + rowCls + '">' + rowSign + money(Math.abs(it.profit)) +
-' (' + (it.profit > 0.005 ? '+' : '') + it.profitPct.toFixed(2) + '%)</span></div>');
-return '<div class="fp-row" role="button" tabindex="0" data-act="acct-holdings" data-id="' + esc(it.aid) + '">' +
-'<span class="fp-dot" style="background:' + dotColor + '" aria-hidden="true"></span>' +
-'<div class="fp-row-main">' +
-'<div class="fp-row-title">' + esc(it.name) + '</div>' +
-'<div class="fp-row-meta">' + metaLine + '</div>' +
-'</div>' +
-rightCol +
-'</div>';
-}).join('') + '</div>';
-var isOpen = isFundPanelOpen();
-var toggleBtn = '<button type="button" class="fp-toggle-btn" data-act="fp-toggle" aria-expanded="' + (isOpen ? 'true' : 'false') + '">' +
-(isOpen ? '收起持仓明细 ▴' : ('展开全部 ' + items.length + ' 只持仓 ▾')) + '</button>';
-var headSub = items.length + '只' + (latestDate ? (' · ' + esc(latestDate.slice(5))) : '');
-panel.innerHTML =
-'<div class="fp-head">' +
-'<div class="fp-head-l"><h3>基金持仓</h3><span class="fp-head-sub">' + headSub + '</span></div>' +
-'<button class="fp-refresh-btn" type="button" data-act="val-refresh-all">刷新估值</button>' +
-'</div>' +
-heroHtml + barHtml + (isOpen ? listHtml : '') + toggleBtn;
-}
-function updateValuationRefreshBtn(){
-var btn = document.getElementById('ov-val-refresh');
-if (btn) btn.hidden = !(isValuationEnabled() && hasAnyFundHoldings());
-renderFundAnalysisPanel();
-}
-function setValStatus(text, isErr){
-var el = document.getElementById('val-status');
-if (!el) return;
-el.textContent = text || '';
-el.classList.toggle('val-err', !!isErr);
-}
-function renderValuationSettings(){
-var enabled = isValuationEnabled();
-var chk = document.getElementById('val-enabled');
-var body = document.getElementById('val-settings-body');
-var urlInput = document.getElementById('val-url');
-if (chk) chk.checked = enabled;
-if (body) body.hidden = !enabled;
-if (urlInput && document.activeElement !== urlInput){
-urlInput.value = getValuationUrl();
-}
-}
-function setValuationEnabled(on){
-lsSet(VAL_ENABLED_KEY, on ? '1' : null);
-setValStatus('', false);
-renderValuationSettings();
-if (typeof renderOverview === 'function') renderOverview();
-updateValuationRefreshBtn();
-}
-async function testValuationConnection(){
-var urlInput = document.getElementById('val-url');
-var raw = urlInput ? urlInput.value.trim() : getValuationUrl();
-var base = validValuationUrl(raw);
-if (!base){
-setValStatus('请填写有效的 HTTPS 行情接口地址。', true);
-return;
-}
-setValStatus('正在测试连接…', false);
-var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-var timer = ctrl ? setTimeout(function(){ ctrl.abort(); }, 8000) : null;
-try {
-var res = await fetch(base + '/?type=health', {
-method: 'GET',
-cache: 'no-store',
-signal: ctrl ? ctrl.signal : undefined
-});
-var data = await res.json();
-if (!res.ok || !data || !data.ok) throw new Error((data && data.error) || ('HTTP ' + res.status));
-setValStatus('连接成功。', false);
-} catch(e){
-setValStatus('连接失败：' + ((e && e.message) || '请检查地址是否部署成功'), true);
-} finally {
-if (timer) clearTimeout(timer);
-}
-}
-function saveValuationConfig(){
-var urlInput = document.getElementById('val-url');
-var raw = urlInput ? urlInput.value.trim() : '';
-if (!raw){
-lsSet(VAL_URL_KEY, null);
-renderValuationSettings();
-setValStatus('已清空行情代理地址。', false);
-return;
-}
-var base = validValuationUrl(raw);
-if (!base){
-setValStatus('请填写有效的 HTTPS 行情接口地址。', true);
-return;
-}
-lsSet(VAL_URL_KEY, base);
-renderValuationSettings();
-setValStatus('已保存。将按收盘净值更新余额，定投份额为估算值。', false);
-}
-function initValuationUi(){
-renderValuationSettings();
-updateValuationRefreshBtn();
-var chk = document.getElementById('val-enabled');
-if (chk && !chk.dataset.boundVal){
-chk.dataset.boundVal = '1';
-chk.addEventListener('change', function(){
-setValuationEnabled(chk.checked);
-});
-}
-}
-;
 function watchLedgerChanges(){
 if (!window.localApi) return;
 var date = document.getElementById('tx-date'), month = document.getElementById('led-month');
@@ -13508,7 +12349,7 @@ function scheduleMidnight(){
 clearTimeout(timer);
 var next = new Date();
 next.setHours(24, 0, 0, 0);
-timer = setTimeout(function(){ scheduleMidnight(); refreshWithQuotes(); }, Math.max(1, next.getTime() - Date.now()));
+timer = setTimeout(function(){ scheduleMidnight(); refresh(); }, Math.max(1, next.getTime() - Date.now()));
 }
 async function refresh(){
 var day = today();
@@ -13530,13 +12371,7 @@ try { await reload(); }
 catch(e){ alert.error('账本刷新失败：' + e.message); }
 finally { refreshing = false; if (pending){ pending = false; refresh(); } }
 }
-async function refreshWithQuotes(){
-await refresh();
-if (!document.hidden && typeof syncAllValuations === 'function'){
-syncAllValuations({force:false, silent:true}).catch(function(){});
-}
-}
-function resume(){ if (!document.hidden){ scheduleMidnight(); refreshWithQuotes(); } }
+function resume(){ if (!document.hidden){ scheduleMidnight(); refresh(); } }
 window.addEventListener('storage', function(e){ if (e.key === 'jz_ledger_revision') refresh(); });
 window.addEventListener('pageshow', resume);
 window.addEventListener('focus', resume);
@@ -13576,7 +12411,7 @@ hint = '账本组件未能加载，请检查网络后重试。无需清除本机
 var module = await import(storage.href);
 var services = module.createLedgerStorage(window, {
 validMoney, checkedReimbClaims, compareLedgerRows, canPostToAccount, transferBalanceDelta, eachRuleDay, isRuleCycle,
-billSource, billSources, billImportIndex, billImportScope, billImportSnapshot, checkedFundHoldings, computeHoldingsSummary
+billSource, billSources, billImportIndex, billImportScope, billImportSnapshot
 });
 window.localDb = services.localDb;
 window.localApi = services.localApi;
@@ -13589,12 +12424,7 @@ if (guard) guard.done();
 if (guard) guard.fail(hint || e.message || '本机数据加载失败，请稍后重试。');
 return;
 }
-if (window.localDb && window.localDb.migrationWarning) alert.error(window.localDb.migrationWarning);
 watchLedgerChanges();
-if (typeof initValuationUi === 'function') initValuationUi();
-if (typeof syncAllValuations === 'function' && typeof isValuationEnabled === 'function' && isValuationEnabled()){
-syncAllValuations({force: false, silent: true}).catch(function(){});
-}
 try {
 var legacy = lsGet(LS_KEY);
 if (legacy && !db.accounts.length){

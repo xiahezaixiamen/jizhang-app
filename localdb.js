@@ -3,7 +3,7 @@
 export function createLedgerStorage(window, rules, io = {}){
   const {
     validMoney, checkedReimbClaims, compareLedgerRows, canPostToAccount, transferBalanceDelta, eachRuleDay, isRuleCycle,
-    billSource, billSources, billImportIndex, billImportScope, billImportSnapshot, checkedFundHoldings, computeHoldingsSummary
+    billSource, billSources, billImportIndex, billImportScope, billImportSnapshot
   } = rules;
   const {indexedDB, IDBKeyRange} = window;
 
@@ -11,7 +11,7 @@ export function createLedgerStorage(window, rules, io = {}){
   var DB_NAME = 'jizhang';
   var DB_VER = 3;
   var MAX_AMOUNT = 1e12;
-  var LEDGER_STORES = ['accounts', 'transactions', 'dca', 'fixed', 'skips', 'funds'];
+  var LEDGER_STORES = ['accounts', 'transactions', 'dca', 'fixed', 'skips'];
 
   var ACCOUNT_TYPES = { deposit: 1, bank: 1, bankwealth: 1, fixed: 1, stock: 1, fund: 1, other: 1, liability: 1 };
   var DAILY_TYPES = { deposit: 1, bank: 1 };
@@ -90,7 +90,7 @@ export function createLedgerStorage(window, rules, io = {}){
         reject(new Error('此浏览器不支持本地数据库，请换用 Safari 或 Chrome'));
         return;
       }
-      var req = indexedDB.open(DB_NAME, DB_VER), migration, upgradeError, blocked = false;
+      var req = indexedDB.open(DB_NAME, DB_VER), blocked = false;
       req.onupgradeneeded = function () {
         /* onblocked 后旧请求仍会继续。只让用户重试发起的新请求接管升级。 */
         if (blocked){ req.transaction.abort(); return; }
@@ -102,26 +102,14 @@ export function createLedgerStorage(window, rules, io = {}){
         /* 已删除的单笔自动支出：key = ruleId + '|' + date，派生时跳过 */
         if (!d.objectStoreNames.contains('skips')) d.createObjectStore('skips', { keyPath: 'k' });
         if (!d.objectStoreNames.contains('meta')) d.createObjectStore('meta', { keyPath: 'k' });
-        if (!d.objectStoreNames.contains('valuationLog')){
-          d.createObjectStore('valuationLog', {keyPath:['accountId', 'id']});
-        }
-        if (!d.objectStoreNames.contains('funds')){
-          var funds = d.createObjectStore('funds', {keyPath:'id'});
-          try {
-            migration = migrateFunds(req.transaction, funds);
-          } catch(e){ upgradeError = e; req.transaction.abort(); }
-        }
       };
       req.onsuccess = function () {
         if (blocked){ req.result.close(); return; }
         db = req.result;
         db.onversionchange = function(){ db.close(); db = opening = null; };
-        /* 旧键只在整个升级事务提交后清理，升级失败时原样保留。 */
-        if (migration) migration();
         resolve(db);
       };
       req.onerror = function () {
-        if (upgradeError){ reject(upgradeError); return; }
         var e = req.error;
         if (e && e.name === 'QuotaExceededError') {
           reject(new Error('存储空间不足'));
@@ -442,7 +430,6 @@ export function createLedgerStorage(window, rules, io = {}){
         autoTransactions: buildAuto(dca, fixed, accounts, asOf || todayStr(), skips),
         skips: skips
       };
-      Object.defineProperty(data, '_funds', {value:fundState(r[5])});
       Object.defineProperty(data, '_revision', {value:r.revision || ''});
       Object.defineProperty(data, '_generation', {value:r.generation || ''});
       return forMerge ? {data:data, baseline:baseline} : data;
@@ -526,7 +513,7 @@ export function createLedgerStorage(window, rules, io = {}){
   }
 
   function deleteAccount(aid, expectedRevision) {
-    return updateRows(['transactions', 'accounts', 'dca', 'fixed', 'skips', 'funds'], function(r, commit){
+    return updateRows(['transactions', 'accounts', 'dca', 'fixed', 'skips'], function(r, commit){
       if (expectedRevision != null && r.revision !== expectedRevision){
         throw new Error('账本已变化，请刷新后重新查看删除影响');
       }
@@ -559,8 +546,6 @@ export function createLedgerStorage(window, rules, io = {}){
       skips.forEach(function (s) {
         if (dead[s.ruleId || 'default']) ops.push({ op: 'del', store: 'skips', key: s.k });
       });
-      ops.push({op:'del', store:'funds', key:aid});
-      ops.push({op:'del', store:'valuationLog', key:fundHistoryRange(aid)});
       ops.push({ op: 'del', store: 'accounts', key: aid });
       return commit(ops).then(function () { return { ok: true }; });
     });
@@ -863,116 +848,6 @@ export function createLedgerStorage(window, rules, io = {}){
     });
   }
 
-  // valuations.js
-  /* ---------- 持仓与估值 ---------- */
-
-  function fundHistoryRange(aid){
-    return IDBKeyRange.bound([aid], [aid, []]);
-  }
-
-  function fundState(rows){
-    var holdings = Object.create(null), meta = Object.create(null);
-    rows.forEach(function(row){
-      holdings[row.id] = row.list;
-      if (row.meta) meta[row.id] = row.meta;
-    });
-    return {holdings:holdings, meta:meta};
-  }
-
-  function migrateFunds(tx, store){
-    var incomplete = false;
-    function legacy(key){
-      try {
-        var raw = window.localStorage.getItem(key);
-        var map = raw ? JSON.parse(raw) : {};
-        if (map && typeof map === 'object' && !Array.isArray(map)) return {raw, map};
-      } catch(e){ /* 旧副本不可读时保留原键，允许打开主账本。 */ }
-      incomplete = true;
-      return {map:{}};
-    }
-    var holdings = legacy('jz_fund_holdings'), meta = legacy('jz_valuation_meta');
-    Object.keys(holdings.map).forEach(function(id){
-      var list;
-      try { list = checkedFundHoldings({[id]:holdings.map[id]})[id]; }
-      catch(e){ incomplete = true; return; }
-      if (!list) return;
-      var state = meta.map[id], pending = state && state.pending;
-      if (pending){
-        state = Object.assign({},state);
-        delete state.pending;
-      }
-      var account = tx.objectStore('accounts').get(id);
-      account.onsuccess = function(){
-        if (!account.result){ incomplete = true; return; }
-        if (!pending || pending.before !== JSON.stringify(list) || !pending.id){
-          store.put({id:id,list:list,meta:state || null});
-          return;
-        }
-        /* v202/v203 可能已写入调账而尚未保存新持仓。只认本账户的已提交流水。 */
-        var request = tx.objectStore('transactions').get(pending.id);
-        request.onsuccess = function(){
-          var row = request.result;
-          if (row && row.type === 'adjust' && row.accountId === id){
-            try { list = checkedFundHoldings({[id]:pending.after})[id]; }
-            catch(e){ incomplete = true; return; }
-            if (!list){ incomplete = true; return; }
-            var summary = computeHoldingsSummary(list);
-            state.lastTotalValue = summary.totalValue;
-            state.lastSyncDate = summary.latestDate;
-          }
-          store.put({id:id,list:list,meta:state});
-        };
-      };
-    });
-    return function(){
-      if (incomplete){
-        localDb.migrationWarning = '部分旧基金数据无法迁移，已保留本机原始副本。请先核对持仓，暂勿清除站点数据。';
-        return;
-      }
-      try {
-        if (holdings.raw && window.localStorage.getItem('jz_fund_holdings') === holdings.raw) window.localStorage.removeItem('jz_fund_holdings');
-        if (meta.raw && window.localStorage.getItem('jz_valuation_meta') === meta.raw) window.localStorage.removeItem('jz_valuation_meta');
-      } catch(e){ /* 数据库已提交，不会再次读取旧副本。 */ }
-    };
-  }
-
-  /* 只提交本次实际编辑的账户，其他窗口对不同账户的修改不受影响。 */
-  function saveFundRows(changes){
-    return updateRows(['accounts','funds'], function(rows, commit){
-      var accounts = new Map(rows[0].map(function(a){ return [a.id,a]; }));
-      var funds = new Map(rows[1].map(function(row){ return [row.id,row]; }));
-      var ops = changes.map(function(change){
-        var id = change.id, previous = funds.get(id);
-        if (!accounts.has(id)) throw new Error('持仓账户已删除');
-        if (change.checkOnly && accounts.get(id).archived) throw new Error('持仓账户已归档');
-        if (JSON.stringify(previous ? previous.list : []) !== change.before){
-          throw new Error('持仓已变化，请重新打开后再修改');
-        }
-        var list = checkedFundHoldings({[id]:change.list})[id];
-        if (!list) return {op:'del',store:'funds',key:id};
-        return {op:'put',store:'funds',value:{id:id,list:list,meta:change.meta || null}};
-      });
-      return commit(ops).then(function(){ return {ok:true}; });
-    }, 2);
-  }
-
-  /* 失败记录与账本版本独立。重置或更换持仓之后，过期请求不能再写入日志。 */
-  async function recordFundFailure(aid, before, detail){
-    await ready();
-    return new Promise(function(resolve,reject){
-      var tx = db.transaction(['funds','valuationLog'], 'readwrite');
-      var req = tx.objectStore('funds').get(aid);
-      req.onsuccess = function(){
-        if (!req.result || JSON.stringify(req.result.list) !== before) return;
-        tx.objectStore('valuationLog').add(Object.assign({},detail,{
-          id:newId(), accountId:aid, checkedAt:Date.now(), status:'failed'
-        }));
-      };
-      tx.oncomplete = function(){ resolve(); };
-      tx.onabort = function(){ reject(tx.error || Error('未能保存估值失败记录')); };
-    });
-  }
-
   function revalue(d, expectedGeneration) {
     var aid = clip(d.account_id, 40);
     var date = checkDate(d.date || todayStr());
@@ -981,62 +856,25 @@ export function createLedgerStorage(window, rules, io = {}){
     if (!isFinite(target) || Math.abs(target) > MAX_AMOUNT) throw new Error('市值超出允许范围');
     if (!validMoney(target)) throw new Error('市值最多保留两位小数');
 
-    var valuationId = d.valuationId || '';
-    if (valuationId && !/^val-[a-f0-9]{32}$/.test(valuationId)) throw new Error('估值编号无效');
-    /* 净值和持仓都没变化时只更新检查进度。无需读取、排序或序列化全量流水。 */
-    var check = d.valuation;
-    if (check && !valuationId && d.expectedBalance === target && JSON.stringify(check.list) === check.before){
-      return saveFundRows([{id:aid, before:check.before, list:check.list, meta:check.meta, checkOnly:true}])
-        .then(function(){ return {changed:false,balance:target,delta:0}; });
-    }
     function attempt(remaining){
       return snapshot(date, true).then(function (view) {
         var snap = view.data;
         checkGeneration(expectedGeneration, snap._generation);
         var curBal = balanceOf(snap.accounts, snap.transactions, snap.autoTransactions, aid, date);
         var delta = (Math.round(target * 100) - Math.round(curBal * 100)) / 100;
-        var valuation = d.valuation;
-        if (valuation){
-          var original = snap._funds.holdings[aid];
-          if (!original || JSON.stringify(original) !== valuation.before ||
-              !snap.accounts.some(function(a){ return a.id === aid && !a.archived; })){
-            throw new Error('持仓已变化，请重新刷新估值');
-          }
-        }
-        if (valuationId && snap.transactions.some(function(t){ return t.id === valuationId; })){
-          if (delta) throw new Error('该期估值已记录，余额已变化，请刷新后核对');
-          return { changed:false, balance:curBal, delta:0 };
-        }
         if (d.expectedBalance !== undefined && Math.round(d.expectedBalance * 100) !== Math.round(curBal * 100)){
           var stale = new Error('账户余额已变化，请刷新后重新估值');
           stale.code = 'STALE_BALANCE';
           throw stale;
         }
         if (Math.abs(delta) > MAX_AMOUNT) throw new Error('调整差额超出允许范围');
-        if (!delta && !valuation) return { changed:false, balance:curBal, delta:0 };
-        var ops = [];
-        if (valuation){
-          var list = checkedFundHoldings({[aid]:valuation.list})[aid];
-          if (!list || list.length !== original.length || list.some(function(h,i){
-            return h.id !== original[i].id || h.code !== original[i].code;
-          })) throw new Error('估值持仓与原记录不一致');
-          ops.push({op:'put',store:'funds',value:{id:aid,list:list,meta:valuation.meta}});
-          if (delta || JSON.stringify(list) !== valuation.before){
-            ops.push({op:'add',store:'valuationLog',value:{
-              accountId:aid, id:newId(), status:'applied', checkedAt:valuation.meta.checkedAt,
-              date:valuation.meta.lastSyncDate, before:curBal, after:target, delta:delta,
-              transactionId:delta ? valuationId : ''
-            }});
-          }
-        }
-        if (!delta) return write(ops, view.baseline, undefined, expectedGeneration).then(function(){ return {changed:false,balance:curBal,delta:0}; });
+        if (!delta) return { changed:false, balance:curBal, delta:0 };
         var row = {
-          id: valuationId || newId(), date: date, type: 'adjust', accountId: aid, toAccountId: '',
+          id: newId(), date: date, type: 'adjust', accountId: aid, toAccountId: '',
           category: '', amount: delta, note: clip(d.note, 60) || '市值变动',
           _seq: nextSeq(), created_at: new Date().toISOString()
         };
-        ops.push({op:'add',store:'transactions',value:row});
-        return write(ops, view.baseline, undefined, expectedGeneration)
+        return write([{op:'add',store:'transactions',value:row}], view.baseline, undefined, expectedGeneration)
           .then(function () { return { changed: true, balance: target, delta: delta }; });
       }).catch(function(err){
         if (remaining && err.code === 'STALE_MERGE') return attempt(remaining - 1);
@@ -1328,7 +1166,7 @@ export function createLedgerStorage(window, rules, io = {}){
 
   // backup.js
   function clearAll() {
-    return write(LEDGER_STORES.concat('valuationLog').map(function(store){
+    return write(LEDGER_STORES.map(function(store){
       return {op:'clear', store:store};
     })).then(function () { seq = 0; return { ok: true }; });
   }
@@ -1544,23 +1382,11 @@ export function createLedgerStorage(window, rules, io = {}){
     return normalized;
   }
 
-  function replaceAll(d, expectedBase, preserveHistory) {
+  function replaceAll(d, expectedBase) {
     var parsed = prepareBackup(d);
     var clears = LEDGER_STORES.map(function (n) {
       return { op: 'clear', store: n };
     });
-    var holdings = checkedFundHoldings(d.fundHoldings === undefined ? {} : d.fundHoldings);
-    var ids = new Set(parsed.ops.filter(function(op){ return op.store === 'accounts'; }).map(function(op){ return op.value.id; }));
-    Object.keys(holdings).forEach(function(id){
-      if (!ids.has(id)) throw new Error('基金持仓关联的账户不存在');
-      parsed.ops.push({op:'put',store:'funds',value:{id:id,list:holdings[id]}});
-    });
-    if (preserveHistory && expectedBase){
-      var oldAccounts = JSON.parse(expectedBase)[0];
-      oldAccounts.forEach(function(a){
-        if (!ids.has(a.id)) clears.push({op:'del',store:'valuationLog',key:fundHistoryRange(a.id)});
-      });
-    } else clears.push({op:'clear',store:'valuationLog'});
     return write(clears.concat(parsed.ops), expectedBase).then(function () {
       seq = parsed.order;
       return { accounts: parsed.accounts, transactions: parsed.transactions };
@@ -1586,9 +1412,8 @@ export function createLedgerStorage(window, rules, io = {}){
     if (method === 'POST' && path.split('?')[0] === '/api/transactions/import-batch'){
       return Object.hasOwn(body, 'actions') ? commitBillImport(body) : addTransactionBatch(body, true);
     }
-    if (method === 'POST' && path === '/api/funds') return saveFundRows(body.changes);
     if (method === 'POST' && path.split('?')[0] === '/api/revalue') return revalue(body, opts.expectedGeneration);
-    if (method === 'POST' && path.split('?')[0] === '/api/import') return replaceAll(body, opts.expectedBase, opts.preserveHistory);
+    if (method === 'POST' && path.split('?')[0] === '/api/import') return replaceAll(body, opts.expectedBase);
     if (method === 'POST' && path.split('?')[0] === '/api/clear') return clearAll();
     if (method === 'POST' && path.split('?')[0] === '/api/dca') return saveRule('dca', body, opts);
     if (method === 'POST' && path.split('?')[0] === '/api/fixed') return saveRule('fixed', body, opts);
@@ -1638,7 +1463,6 @@ export function createLedgerStorage(window, rules, io = {}){
   /* 供导出/导入面板使用 */
   const localDb = {
     snapshot: snapshot,
-    recordFundFailure:recordFundFailure,
     replaceAll: replaceAll,
     clearAll: clearAll,
     today: todayStr
